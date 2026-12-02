@@ -1,5 +1,6 @@
 # lumenix/views/climateDataV.py
 
+from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse
 from django.views import View
 from lumenix.models import ClimateData
@@ -7,8 +8,20 @@ from django.db.models import Q
 
 import math  # Needed for NaN checks
 
-class ClimateDataGeoJSONView(View):
-    """Returns climate data in GeoJSON format filtered for Europe, ensuring valid coordinates."""
+class ClimateDataGeoJSONView(LoginRequiredMixin, View):
+    """
+    Returns climate data in GeoJSON format filtered for Europe, ensuring valid coordinates.
+
+    Two caveats, both predating the login gate added here:
+
+    - This view is currently BROKEN. It filters and reads latitude/longitude/
+      temperature, none of which ClimateData has: the model stores a `location`
+      PointField and `temperature_2m`. Any call raises FieldError. Fixing it
+      belongs with the ERA5 ingest repair, since that ingest has never run and
+      the table is empty.
+    - Nothing calls it. The only caller, lambert_conic.js, is commented out in
+      templates/lumenix/index.html.
+    """
 
     def get(self, request, *args, **kwargs):
         # Define the bounding box for Europe (approx.)

@@ -409,3 +409,139 @@ class CardinalGrowthDataTests(TestCase):
         self.assertContains(resp, "What this map is made of")
         self.assertNotContains(resp, "SCiO", msg_prefix="no partner names on the page")
         self.assertEqual(resp.context["default_year"], 2001, "2000 is not in the data, so the first year is used")
+
+
+class PathogenApiAuthTests(TestCase):
+    """
+    Both endpoints were reachable without a session until December 2026, and
+    CSRF did not stand in for authentication: a scripted caller reads a token
+    off the public login page and sends it back. These tests pin the gate.
+    """
+
+    def test_meta_refuses_an_anonymous_caller(self):
+        response = self.client.get(
+            reverse("risk-chart-pathogen-meta"),
+            {"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_query_refuses_an_anonymous_caller(self):
+        response = self.client.post(
+            reverse("risk-chart-pathogen-query"),
+            data={"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99",
+                  "startDate": "2020-01-01", "endDate": "2020-12-31", "timeScale": "daily"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_refusal_is_json_and_not_a_redirect_to_login(self):
+        """
+        A 302 to the login page would be followed by fetch() and then read as a
+        successful 200 carrying HTML, which is why these use a JSON 403.
+        """
+        response = self.client.get(
+            reverse("risk-chart-pathogen-meta"),
+            {"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99"},
+        )
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertIn("error", response.json())
+
+
+class PathogenApiTimeScaleTests(TestCase):
+    """
+    timeScale was required and then never read: every request got daily rows.
+    These cover the aggregation that now backs it.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import PathogenConcentrationRecord, UserProfile
+
+        cls.user = get_user_model().objects.create_user(
+            "scaler", password="x", first_name="Scale", last_name="Tester"
+        )
+        UserProfile.objects.update_or_create(user=cls.user, defaults={"role": "farmer"})
+
+        rows = []
+        # January 2020: value = day number, so the mean is unambiguous (16.0)
+        # and a mean is distinguishable from a first/last/max pick.
+        for day in range(1, 32):
+            rows.append(PathogenConcentrationRecord(
+                plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+                observed_on=date(2020, 1, day), pathogen_model_value=float(day),
+                temperature_c=10.0, status=1,
+            ))
+        # February 2020 (29 days, leap): a flat 100.0 to keep the second bucket simple.
+        for day in range(1, 30):
+            rows.append(PathogenConcentrationRecord(
+                plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+                observed_on=date(2020, 2, day), pathogen_model_value=100.0,
+                temperature_c=20.0, status=1,
+            ))
+        PathogenConcentrationRecord.objects.bulk_create(rows)
+
+    def _post(self, time_scale, start="2020-01-01", end="2020-02-29"):
+        self.client.force_login(self.user)
+        return self.client.post(
+            reverse("risk-chart-pathogen-query"),
+            data={"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99",
+                  "startDate": start, "endDate": end, "timeScale": time_scale},
+            content_type="application/json",
+        )
+
+    def test_daily_returns_every_stored_row(self):
+        data = self._post("daily").json()
+        self.assertEqual(data["time_scale"], "daily")
+        self.assertEqual(data["row_count"], 60)
+        self.assertEqual(len(data["rows"]), 60)
+
+    def test_monthly_collapses_to_one_row_per_month_with_means(self):
+        data = self._post("monthly").json()
+        self.assertEqual(data["row_count"], 2)
+        january, february = data["rows"]
+        self.assertEqual(january["date"], "2020-01-01")
+        self.assertEqual(january["pathogen_model_value"], 16.0)   # mean of 1..31
+        self.assertEqual(january["temperature_c"], 10.0)
+        self.assertEqual(january["days"], 31)
+        self.assertEqual(february["date"], "2020-02-01")
+        self.assertEqual(february["pathogen_model_value"], 100.0)
+        self.assertEqual(february["days"], 29)
+
+    def test_yearly_collapses_both_months_into_one_bucket(self):
+        """Guards the GROUP BY: Meta.ordering joined in would give one row per day."""
+        data = self._post("yearly").json()
+        self.assertEqual(data["row_count"], 1)
+        self.assertEqual(data["rows"][0]["date"], "2020-01-01")
+        self.assertEqual(data["rows"][0]["days"], 60)
+
+    def test_quarterly_and_weekly_are_accepted_and_reduce_the_payload(self):
+        for scale, expected_max in (("weekly", 10), ("quarterly", 1)):
+            with self.subTest(scale=scale):
+                data = self._post(scale).json()
+                self.assertEqual(data["time_scale"], scale)
+                self.assertLessEqual(data["row_count"], expected_max)
+                self.assertGreater(data["row_count"], 0)
+
+    def test_aggregated_rows_keep_the_shape_the_charts_read(self):
+        daily_keys = set(self._post("daily").json()["rows"][0])
+        monthly = self._post("monthly").json()["rows"][0]
+        for key in ("date", "crop", "pathogen", "pathogen_model_value",
+                    "pathogen_model_unit", "temperature_c", "nuts_code"):
+            self.assertIn(key, monthly, f"{key} missing from an aggregated row")
+        self.assertTrue(daily_keys.issubset(set(monthly) | {"time", "period"}))
+
+    def test_unknown_time_scale_is_refused(self):
+        response = self._post("fortnightly")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("timeScale", response.json()["error"])
+
+    def test_missing_time_scale_is_still_refused(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("risk-chart-pathogen-query"),
+            data={"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99",
+                  "startDate": "2020-01-01", "endDate": "2020-02-29"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("timeScale", response.json()["error"])
