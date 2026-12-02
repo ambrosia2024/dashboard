@@ -647,11 +647,14 @@ class AssessmentOutlookView(_OwnedRunMixin, TemplateView):
         ctx = super().get_context_data(**kwargs)
         run = self.get_run()
         this_year = outlook.current_year()
+        lo, hi = run.start_date.year, run.end_date.year
         log_event(self.request, UserEvent.Event.OUTLOOK_VIEWED, run_id=run.id)
         ctx.update({
             "run": run,
             "this_year": this_year,
-            "unavailable": outlook.unavailable_reason(run.start_date.year, run.end_date.year, this_year),
+            "unavailable": outlook.unavailable_reason(lo, hi, this_year),
+            # Set when the run's period is over and is itself the reference.
+            "own_period": outlook.own_period(lo, hi, this_year),
             "min_window_years": outlook.MIN_WINDOW_YEARS,
             "recent_past_years": outlook.RECENT_PAST_YEARS,
             "short_term_years": outlook.SHORT_TERM_YEARS,
@@ -665,7 +668,9 @@ class AssessmentOutlookDataView(_OwnedRunMixin, View):
     """
     The outlook's windows and numbers. Windows default from the run's years
     with data (see services.outlook.default_windows) and can be changed with
-    <key>_start / <key>_end parameters, validated server-side.
+    <key>_start / <key>_end parameters, validated server-side. A run whose
+    period is over is the reference itself, and its horizons are read from the
+    years after it (see services.outlook.own_period).
 
     The default view is frozen with the run like the other derived datasets;
     changed windows are computed on request, since caching every combination a
@@ -684,29 +689,41 @@ class AssessmentOutlookDataView(_OwnedRunMixin, View):
         span = qs.aggregate(first=Min("observed_on"), last=Max("observed_on"))
         if not span["first"]:
             return JsonResponse({"error": "No data is available for this run."}, status=404)
-        lo, hi = span["first"].year, span["last"].year
+        run_lo, run_hi = span["first"].year, span["last"].year
         this_year = outlook.current_year()
+        lo, hi = run_lo, run_hi
+
+        reference = outlook.own_period(run_lo, run_hi, this_year)
+        if reference:
+            # Same region, crop and hazard, from the run's start to the end of the data.
+            qs, _ = _resolve_pathogen_queryset(plant, pathogen, run.nuts2_code, start_date=run.start_date)
+            hi = qs.aggregate(last=Max("observed_on"))["last"].year
+        labels = outlook.labels_for(reference)
 
         try:
             overrides = outlook.parse_overrides(request.GET)
-            windows = outlook.resolve_windows(lo, hi, this_year, overrides)
+            windows = outlook.resolve_windows(lo, hi, this_year, overrides, reference)
         except outlook.OutlookError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
         if not any(windows[key] for key in outlook.HORIZONS):
-            return JsonResponse({"error": outlook.unavailable_reason(lo, hi, this_year)}, status=400)
+            reason = outlook.unavailable_reason(run_lo, run_hi, this_year) or (
+                f"The data for this region ends in {hi}, too soon after {this_year} for an outlook."
+            )
+            return JsonResponse({"error": reason}, status=400)
 
         if overrides:
             log_event(request, UserEvent.Event.OUTLOOK_EDITED, run_id=run.id,
                       windows={key: list(years) for key, years in overrides.items()})
-            data = outlook.build_outlook(qs, windows)
+            data = outlook.build_outlook(qs, windows, labels)
         else:
             signature = ",".join(f"{key}{w[0]}-{w[1]}" for key, w in windows.items() if w)
-            data = _cached_derived(run, f"outlook:{signature}", lambda: outlook.build_outlook(qs, windows))
+            data = _cached_derived(run, f"outlook:{signature}", lambda: outlook.build_outlook(qs, windows, labels))
 
-        defaults = outlook.default_windows(lo, hi, this_year)
+        defaults = outlook.default_windows(lo, hi, this_year, reference)
         return JsonResponse({
             "this_year": this_year,
             "range": {"start": lo, "end": hi},
+            "own_period": list(reference) if reference else None,
             "defaults": {key: (list(w) if w else None) for key, w in defaults.items()},
             "edited": sorted(overrides),
             "windows": data,

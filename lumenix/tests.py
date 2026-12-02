@@ -576,11 +576,31 @@ class OutlookWindowRuleTests(SimpleTestCase):
         w = self.windows(2000, 2032)
         self.assertEqual((w["short"], w["medium"], w["long"]), ((2026, 2032), None, None))
 
-    def test_run_in_the_past_has_no_horizons_and_says_why(self):
-        w = self.windows(1990, 2019)
-        self.assertEqual(w["recent"], (2006, 2019))
-        self.assertEqual((w["short"], w["medium"], w["long"]), (None, None, None))
-        self.assertIn("ends in 2019", outlook_service.unavailable_reason(1990, 2019, 2026))
+    def test_run_in_the_past_is_the_reference_for_the_years_after_it(self):
+        reference = outlook_service.own_period(1991, 2020, 2026)
+        self.assertEqual(reference, (1991, 2020))
+        self.assertEqual(outlook_service.unavailable_reason(1991, 2020, 2026), "")
+        # Horizons from the data after the run, which reaches 2095.
+        self.assertEqual(outlook_service.default_windows(1991, 2095, 2026, reference), {
+            "recent": (1991, 2020), "short": (2026, 2035), "medium": (2041, 2060), "long": (2076, 2095),
+        })
+
+    def test_run_reaching_just_past_this_year_is_cut_at_the_end_of_last_year(self):
+        self.assertEqual(outlook_service.own_period(1991, 2028, 2026), (1991, 2025))
+
+    def test_runs_holding_their_own_horizons_keep_the_recent_past(self):
+        self.assertIsNone(outlook_service.own_period(1971, 2095, 2026))
+        self.assertIsNone(outlook_service.own_period(2000, 2030, 2026), "five years from 2026 on is enough")
+
+    def test_runs_too_short_on_both_sides_say_why(self):
+        for lo, hi, expected in (
+            (2016, 2019, "covers only 4 year(s), 2016–2019"),
+            (2023, 2028, "at least 5 years before 2026 to compare the future with"),
+            (2027, 2029, "at least 5 from 2026 on; duplicate the situation with a later end date"),
+        ):
+            with self.subTest(period=(lo, hi)):
+                self.assertIsNone(outlook_service.own_period(lo, hi, 2026))
+                self.assertIn(expected, outlook_service.unavailable_reason(lo, hi, 2026))
 
     def test_run_starting_in_the_future_has_no_recent_past(self):
         w = self.windows(2030, 2095)
@@ -607,6 +627,14 @@ class OutlookWindowRuleTests(SimpleTestCase):
                 with self.assertRaisesMessage(outlook_service.OutlookError, message):
                     resolve(overrides)
         self.assertEqual(resolve({"short": (2026, 2030)})["short"], (2026, 2030))
+
+    def test_changed_windows_of_a_past_run_name_its_period(self):
+        resolve = lambda overrides: outlook_service.resolve_windows(1991, 2095, 2026, overrides, (1991, 2020))
+        with self.assertRaisesMessage(outlook_service.OutlookError, "Short term must start after your period ends (2020)"):
+            resolve({"short": (2015, 2025)})
+        with self.assertRaisesMessage(outlook_service.OutlookError, "Your period must lie within 1991–2095"):
+            resolve({"recent": (1971, 2010)})
+        self.assertEqual(resolve({"recent": (1991, 2005)})["recent"], (1991, 2005))
 
     def test_query_parameters_need_both_ends_and_real_years(self):
         with self.assertRaisesMessage(outlook_service.OutlookError, "give both a start and an end year"):
@@ -656,6 +684,7 @@ class OutlookEndpointTests(TestCase):
                       resolution="yearly", run_status="completed", snapshot={})
         cls.full_run = AssessmentRun.objects.create(name="full", start_date=date(2000, 1, 1), end_date=date(2095, 12, 31), **common)
         cls.past_run = AssessmentRun.objects.create(name="past", start_date=date(2000, 1, 1), end_date=date(2019, 12, 31), **common)
+        cls.short_run = AssessmentRun.objects.create(name="short", start_date=date(2016, 1, 1), end_date=date(2019, 12, 31), **common)
 
     def setUp(self):
         patcher = patch("lumenix.services.outlook.current_year", return_value=2026)
@@ -722,10 +751,33 @@ class OutlookEndpointTests(TestCase):
         keys = [k for k in (self.full_run.snapshot.get("derived") or {}) if k.startswith("outlook:")]
         self.assertEqual(len(keys), 1, "only the default view is cached")
 
-    def test_run_without_future_years_is_refused(self):
-        resp = self.get(run=self.past_run)
+    def test_past_run_is_compared_with_the_years_after_it(self):
+        data = self.get(run=self.past_run).json()
+        by_key = {w["key"]: w for w in data["windows"]}
+        self.assertEqual(data["own_period"], [2000, 2019])
+        self.assertEqual(data["range"], {"start": 2000, "end": 2095})
+        self.assertEqual({k: (w["start"], w["end"]) for k, w in by_key.items()}, {
+            "recent": (2000, 2019), "short": (2026, 2035), "medium": (2041, 2060), "long": (2076, 2095),
+        })
+        self.assertEqual(by_key["recent"]["label"], "Your period")
+        self.assertEqual(by_key["recent"]["mean"], 10.0)
+        self.assertEqual(by_key["short"]["change"]["mean_delta"], 10.5)
+        self.assertEqual(by_key["short"]["change"]["against"], {"start": 2000, "end": 2019})
+        self.assertEqual(by_key["long"]["change"]["temperature_delta_c"], 3.0)
+        self.assertIsNone(self.get().json()["own_period"], "a run reaching 2095 keeps the recent past")
+
+    def test_past_run_windows_can_be_changed_up_to_the_end_of_the_data(self):
+        resp = self.get({"long_start": "2080", "long_end": "2099"}, run=self.past_run)
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("ends in 2019", resp.json()["error"])
+        self.assertIn("must lie within 2000–2095", resp.json()["error"])
+        data = self.get({"recent_start": "2005", "recent_end": "2014"}, run=self.past_run).json()
+        self.assertEqual(data["edited"], ["recent"])
+        self.assertEqual(data["windows"][0]["start"], 2005)
+
+    def test_run_too_short_for_an_outlook_is_refused(self):
+        resp = self.get(run=self.short_run)
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("covers only 4 year(s), 2016–2019", resp.json()["error"])
 
     def test_only_the_owner_can_read_it(self):
         self.client.force_login(self.other)
@@ -742,18 +794,25 @@ class OutlookEndpointTests(TestCase):
         self.assertContains(resp, reverse("assessment-outlook-data", args=[self.full_run.id]))
         self.assertTrue(UserEvent.objects.filter(event=UserEvent.Event.OUTLOOK_VIEWED, payload__run_id=self.full_run.id).exists())
 
-    def test_outlook_page_explains_a_run_without_future_years(self):
+    def test_outlook_page_of_a_past_run_names_its_period(self):
         resp = self.client.get(reverse("assessment-outlook", args=[self.past_run.id]))
+        self.assertContains(resp, "this run's period, 2000–2019, compared with the short, medium and long term after it")
+        self.assertContains(resp, "Seasonal profile per window")
+
+    def test_outlook_page_explains_a_run_too_short_for_one(self):
+        resp = self.client.get(reverse("assessment-outlook", args=[self.short_run.id]))
         self.assertContains(resp, "No outlook for this run.")
-        self.assertContains(resp, "ends in 2019")
+        self.assertContains(resp, "covers only 4 year(s), 2016–2019")
         self.assertNotContains(resp, "Seasonal profile per window")
 
     def test_outcome_page_links_to_the_outlook_or_says_why_not(self):
-        live = self.client.get(reverse("assessment-outcome", args=[self.full_run.id]))
-        self.assertContains(live, f'href="{reverse("assessment-outlook", args=[self.full_run.id])}"')
-        past = self.client.get(reverse("assessment-outcome", args=[self.past_run.id]))
-        self.assertNotContains(past, f'href="{reverse("assessment-outlook", args=[self.past_run.id])}"')
-        self.assertContains(past, "ends in 2019")
+        for run in (self.full_run, self.past_run):
+            with self.subTest(run=run.name):
+                page = self.client.get(reverse("assessment-outcome", args=[run.id]))
+                self.assertContains(page, f'href="{reverse("assessment-outlook", args=[run.id])}"')
+        short = self.client.get(reverse("assessment-outcome", args=[self.short_run.id]))
+        self.assertNotContains(short, f'href="{reverse("assessment-outlook", args=[self.short_run.id])}"')
+        self.assertContains(short, "covers only 4 year(s), 2016–2019")
 
 
 class OutcomePageWithoutProvenanceTests(TestCase):

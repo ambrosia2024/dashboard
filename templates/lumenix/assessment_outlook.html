@@ -25,7 +25,11 @@
     <div class="ws-head" style="margin-bottom:14px;">
         <div>
             <h1>Outlook <span class="ws-head-sub">· {{ run.name }}</span></h1>
+            {% if own_period %}
+            <p><span class="ws-run-code">{{ run.run_code }}</span> · this run's period, {{ own_period.0 }}–{{ own_period.1 }}, compared with the short, medium and long term after it</p>
+            {% else %}
             <p><span class="ws-run-code">{{ run.run_code }}</span> · short, medium and long term within this run's period, {{ run.start_date|date:"Y" }}–{{ run.end_date|date:"Y" }}</p>
+            {% endif %}
         </div>
         <div class="ws-head-actions">
             <a href="{% url 'assessment-outcome' run.id %}" class="ws-btn ws-btn-secondary">← Full outcome</a>
@@ -50,13 +54,17 @@
     {% else %}
     <section class="ws-card ws-chart-card">
         <div class="ws-chart-head">
-            <div><h2>How growth potential is projected to change <button type="button" class="ws-info-btn" aria-label="How are these windows chosen?" aria-expanded="false" data-tip="tip-outlook">i</button></h2><small>{{ run.crop_label }} · {{ run.hazard_label }} · each window averaged over its years and compared with the recent past</small></div>
+            <div><h2>How growth potential is projected to change <button type="button" class="ws-info-btn" aria-label="How are these windows chosen?" aria-expanded="false" data-tip="tip-outlook">i</button></h2><small>{{ run.crop_label }} · {{ run.hazard_label }} · each window averaged over its years and compared with {% if own_period %}your period, {{ own_period.0 }}–{{ own_period.1 }}{% else %}the recent past{% endif %}</small></div>
             <span class="ws-badge ws-badge--derived" title="Calculated on this page from the model output - averaged over windows of years and compared. Same underlying numbers, nothing newly measured.">Derived</span>
         </div>
         <div id="tip-outlook" class="ws-tip" hidden>
+            {% if own_period %}
+            <p><strong>How the windows are chosen.</strong> This run's period ends before {{ this_year }}, so <em>your period</em>, {{ own_period.0 }}–{{ own_period.1 }}, is what every other window is compared with. The other windows come from the same region, crop and hazard after it: the <em>short term</em> is the next {{ short_term_years }} years from {{ this_year }}, the <em>medium term</em> is {{ mid_century.0 }}–{{ mid_century.1 }} (mid-century), and the <em>long term</em> is {{ end_of_data.0 }}–{{ end_of_data.1 }}, the last twenty years the data covers.</p>
+            {% else %}
             <p><strong>How the windows are chosen.</strong> The <em>recent past</em> is the {{ recent_past_years }} years before {{ this_year }}, and is what every other window is compared with. When this run reaches from {{ this_year }} to {{ end_of_data.1 }}, the <em>short term</em> is the next {{ short_term_years }} years, the <em>medium term</em> is {{ mid_century.0 }}–{{ mid_century.1 }} (mid-century), and the <em>long term</em> is {{ end_of_data.0 }}–{{ end_of_data.1 }}, the last twenty years the data covers. When the run's period is narrower, its years from {{ this_year }} on are split into equal windows instead.</p>
+            {% endif %}
             <p><strong>Why several years, not one.</strong> The numbers come from one climate model run, which shows a plausible climate rather than the weather of a particular year. <em>Single years</em> on each card shows how far individual years inside the same window differ from one another - often more than the change between windows - which is why each window is an average.</p>
-            <p><strong>Changing the years.</strong> Use <em>Change</em> on any card. Each window needs at least {{ min_window_years }} years, must fall within the years this run has data for, and the windows stay in order without overlapping. Changed years are kept in the page address, so the link shows the same windows to anyone you send it to.</p>
+            <p><strong>Changing the years.</strong> Use <em>Change</em> on any card. Each window needs at least {{ min_window_years }} years, must fall within {% if own_period %}the years from the start of this run's period to the last year the data covers{% else %}the years this run has data for{% endif %}, and the windows stay in order without overlapping. Changed years are kept in the page address, so the link shows the same windows to anyone you send it to.</p>
             <p><strong>Important:</strong> growth potential describes how favourable the temperature is for bacterial growth, assuming the bacteria are already present. It does not tell you whether they are present, how many there are, or how likely contamination or illness is.</p>
         </div>
         <div class="ws-ol-grid" id="ol-cards" aria-live="polite">
@@ -118,6 +126,12 @@
     function arrow(v) { return v == null || v === 0 ? "" : (v > 0 ? "▲ " : "▼ "); }
     function esc(text) { return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     function years(w) { return w.start + "–" + w.end; }
+    // The reference window in running text: "recent past", or "your period" for
+    // a run whose own period is the reference.
+    function refName() {
+        var ref = latest.windows.filter(function (w) { return w.key === "recent"; })[0];
+        return ref ? ref.label.toLowerCase() : "recent past";
+    }
     // Errors in the danger colour, progress and confirmations in the muted ink:
     // a confirmation painted red reads as a failure.
     function say(text, isError) {
@@ -170,7 +184,7 @@
         head.appendChild(span);
         var edit = node("button", "ws-ol-edit", "Change");
         edit.type = "button";
-        edit.setAttribute("aria-label", "Change the " + w.label.toLowerCase() + " years");
+        edit.setAttribute("aria-label", "Change years: " + w.label);
         edit.setAttribute("aria-expanded", "false");
         head.appendChild(edit);
         art.appendChild(head);
@@ -206,7 +220,7 @@
             load(pending, w.label);
         });
 
-        var dl = node("dl"), c = w.change;
+        var dl = node("dl"), c = w.change, vs = " vs " + refName();
         row(dl, "Growth potential", function (dd) {
             dd.appendChild(node("strong", null, fmt(w.mean, 2)));
             if (w.key === "recent") {
@@ -214,7 +228,7 @@
             } else if (c && c.mean_delta != null) {
                 dd.appendChild(node("span", "ws-ol-delta",
                     arrow(c.mean_delta) + signed(c.mean_delta, 2) +
-                    (c.mean_delta_pct == null ? "" : " (" + signed(c.mean_delta_pct, 0) + "%)") + " vs recent past"));
+                    (c.mean_delta_pct == null ? "" : " (" + signed(c.mean_delta_pct, 0) + "%)") + vs));
             } else {
                 dd.appendChild(node("span", "ws-ol-delta", "No recent-past window in this run to compare with"));
             }
@@ -222,7 +236,7 @@
         row(dl, "Temperature", function (dd) {
             dd.appendChild(document.createTextNode(fmt(w.mean_temperature_c, 1) + " °C"));
             if (c && c.temperature_delta_c != null) {
-                dd.appendChild(node("span", "ws-ol-delta", signed(c.temperature_delta_c, 1) + " °C vs recent past"));
+                dd.appendChild(node("span", "ws-ol-delta", signed(c.temperature_delta_c, 1) + " °C" + vs));
             }
         });
         if (c) {
@@ -322,7 +336,7 @@
             body.appendChild(r);
         });
         $("ol-table-caption").textContent = (m === "value" ? "Growth potential (" + latest.unit + ")" : "Temperature (°C)") +
-            (ref ? ", with each window's change against the recent past (Δ)." : ".");
+            (ref ? ", with each window's change against " + refName() + " (Δ)." : ".");
         table.hidden = false;
     }
 
