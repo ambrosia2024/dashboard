@@ -1,9 +1,20 @@
 """
 Short, medium and long-term outlook for one assessment run.
 
-Each window is a span of years inside the run's own period, averaged per
-calendar month exactly as the baseline-versus-future comparison does it
-(window_summary), and compared with a "recent past" window.
+Each window is a span of years, averaged per calendar month exactly as the
+baseline-versus-future comparison does it (window_summary), and compared with
+a reference window.
+
+Two layouts, depending on the run's period:
+
+- A run that reaches at least MIN_WINDOW_YEARS past this year holds its own
+  horizons. The reference is the recent past, and every window stays inside
+  the run's period.
+- A run whose period is over (or nearly) cannot. Its own past years become the
+  reference ("Your period"), and the horizons come from the years after it for
+  the same region, crop and hazard - the data covers them whatever period the
+  run chose. Without this, a run on a historical period like 1991-2020 would
+  have no outlook at all.
 
 Every window spans several years on purpose. The data is one climate model
 run: its 2027 is one plausible 2027, not a forecast of the real one, so only
@@ -31,6 +42,9 @@ END_OF_DATA = (2076, 2095)
 KEYS = ("recent", "short", "medium", "long")
 HORIZONS = ("short", "medium", "long")
 LABELS = {"recent": "Recent past", "short": "Short term", "medium": "Medium term", "long": "Long term"}
+OWN_PERIOD_LABELS = {**LABELS, "recent": "Your period"}
+WITHIN_RUN = "the years this run has data for"
+BEYOND_RUN = "from the start of this run's period to the last year the data covers"
 
 
 class OutlookError(ValueError):
@@ -42,20 +56,46 @@ def current_year():
     return timezone.localdate().year
 
 
-def default_windows(lo, hi, this_year):
+def reaches_future(lo, hi, this_year):
+    """Whether the years lo..hi include enough from this year on to hold the horizons."""
+    return hi - max(lo, this_year) + 1 >= MIN_WINDOW_YEARS
+
+
+def own_period(lo, hi, this_year):
     """
-    Windows for a run whose data covers the years lo..hi.
+    The run's years before this one, as (start, end), when they are to be the
+    reference: the run cannot hold the horizons itself but has at least
+    MIN_WINDOW_YEARS behind it. None otherwise.
 
-    - Recent past: up to 20 years ending the year before this one.
-    - Horizons: the named periods if the run reaches from this year to the end
-      of the data; otherwise the run's future years split into equal windows -
-      three if there are 15 or more, two for 10-14, one for 5-9, none below.
+    A run reaching a year or two past this one is cut at the end of last year,
+    so the reference never overlaps the short term.
+    """
+    if reaches_future(lo, hi, this_year):
+        return None
+    end = min(hi, this_year - 1)
+    return (lo, end) if end - lo + 1 >= MIN_WINDOW_YEARS else None
 
-    Returns a dict over KEYS; a window the run cannot host is None.
+
+def labels_for(reference):
+    return OWN_PERIOD_LABELS if reference else LABELS
+
+
+def default_windows(lo, hi, this_year, reference=None):
+    """
+    Windows over the years lo..hi.
+
+    - Reference: the given one (the run's own period, see own_period), else the
+      recent past - up to 20 years ending the year before this one.
+    - Horizons: the named periods if lo..hi reaches from this year to the end
+      of the data; otherwise the years from this one on split into equal
+      windows - three if there are 15 or more, two for 10-14, one for 5-9,
+      none below.
+
+    Returns a dict over KEYS; a window the years cannot hold is None.
     """
     windows = dict.fromkeys(KEYS)
 
-    recent = (max(lo, this_year - RECENT_PAST_YEARS), min(hi, this_year - 1))
+    recent = reference or (max(lo, this_year - RECENT_PAST_YEARS), min(hi, this_year - 1))
     if recent[1] - recent[0] + 1 >= MIN_WINDOW_YEARS:
         windows["recent"] = recent
 
@@ -77,16 +117,18 @@ def default_windows(lo, hi, this_year):
 
 def unavailable_reason(lo, hi, this_year):
     """Why a run cannot show an outlook, in words for the user; empty when it can."""
-    future = hi - max(lo, this_year) + 1
-    if future >= MIN_WINDOW_YEARS:
+    if reaches_future(lo, hi, this_year) or own_period(lo, hi, this_year):
         return ""
+    count = hi - lo + 1
+    period = f"{lo}" if lo == hi else f"{lo}–{hi}"
     # "Duplicate", not "run again": a rerun keeps the run's inputs frozen, so only
-    # a duplicated situation can move the end date.
-    if hi < this_year:
-        return (f"This run ends in {hi}. An outlook needs an end date of {this_year + MIN_WINDOW_YEARS - 1} "
-                f"or later; duplicate the situation to change its period.")
-    return (f"This run covers only {future} year(s) from {this_year} on and an outlook needs at least "
-            f"{MIN_WINDOW_YEARS}; duplicate the situation with a later end date.")
+    # a duplicated situation can change the period.
+    if lo >= this_year:
+        return (f"This run covers only {count} year(s), {period}, and an outlook needs at least "
+                f"{MIN_WINDOW_YEARS} from {this_year} on; duplicate the situation with a later end date.")
+    return (f"This run covers only {count} year(s), {period}. An outlook needs at least {MIN_WINDOW_YEARS} "
+            f"years before {this_year} to compare the future with, or {MIN_WINDOW_YEARS} from {this_year} on; "
+            f"duplicate the situation to change its period.")
 
 
 def parse_overrides(params):
@@ -106,15 +148,21 @@ def parse_overrides(params):
     return out
 
 
-def validate(windows, lo, hi):
-    """Each window long enough and inside the run, and the windows in order without overlapping."""
+def _in_sentence(label):
+    """'Short term' -> 'the short term'; 'Your period' -> 'your period'."""
+    lower = label[0].lower() + label[1:]
+    return lower if lower.startswith("your ") else f"the {lower}"
+
+
+def validate(windows, lo, hi, labels=LABELS, where=WITHIN_RUN):
+    """Each window long enough and inside lo..hi, and the windows in order without overlapping."""
     previous = None
     for key in KEYS:
         window = windows.get(key)
         if window is None:
             continue
         start, end = window
-        label = LABELS[key]
+        label = labels[key]
         if end < start:
             raise OutlookError(f"{label} ends before it starts.")
         if end - start + 1 < MIN_WINDOW_YEARS:
@@ -122,19 +170,19 @@ def validate(windows, lo, hi):
                 f"{label} must cover at least {MIN_WINDOW_YEARS} years - a single year shows weather, not climate."
             )
         if start < lo or end > hi:
-            raise OutlookError(f"{label} must lie within {lo}–{hi}, the years this run has data for.")
+            raise OutlookError(f"{label} must lie within {lo}–{hi}, {where}.")
         if previous and start <= previous[1]:
             raise OutlookError(
-                f"{label} must start after the {LABELS[previous[0]].lower()} ends ({previous[1]}): "
+                f"{label} must start after {_in_sentence(labels[previous[0]])} ends ({previous[1]}): "
                 f"the windows stay in order and do not overlap."
             )
         previous = (key, end)
 
 
-def resolve_windows(lo, hi, this_year, overrides):
-    windows = default_windows(lo, hi, this_year)
+def resolve_windows(lo, hi, this_year, overrides, reference=None):
+    windows = default_windows(lo, hi, this_year, reference)
     windows.update(overrides)
-    validate(windows, lo, hi)
+    validate(windows, lo, hi, labels_for(reference), BEYOND_RUN if reference else WITHIN_RUN)
     return windows
 
 
@@ -171,7 +219,7 @@ def annual_spread(qs, start_year, end_year):
 
 
 def change_against(reference, window):
-    """How one window differs from the recent past, overall and month by month."""
+    """How one window differs from the reference window, overall and month by month."""
     deltas = month_deltas(reference["months"], window["months"])
     base, value = reference["mean"], window["mean"]
     t0, t1 = reference["mean_temperature_c"], window["mean_temperature_c"]
@@ -191,15 +239,15 @@ def change_against(reference, window):
     }
 
 
-def build_outlook(qs, windows):
-    """The windows in time order, each with its numbers and its change against the recent past."""
+def build_outlook(qs, windows, labels=LABELS):
+    """The windows in time order, each with its numbers and its change against the reference window."""
     out, reference = [], None
     for key in KEYS:
         window = windows.get(key)
         if window is None:
             continue
         summary = window_summary(qs, *window)
-        summary.update({"key": key, "label": LABELS[key], "spread": annual_spread(qs, *window)})
+        summary.update({"key": key, "label": labels[key], "spread": annual_spread(qs, *window)})
         if key == "recent":
             reference = summary
             summary["change"] = None
