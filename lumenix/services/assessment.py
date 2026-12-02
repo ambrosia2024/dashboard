@@ -241,6 +241,42 @@ def regional_change(plant, pathogen, baseline, future):
 RELATIVE_CHANGE_FLOOR = 1.0
 
 
+def window_summary(qs, start_year, end_year):
+    """
+    One window of years, as the comparison chart and the outlook both show it:
+    the monthly profile plus its overall means. Shared so the two pages can
+    never disagree about what a window's numbers are.
+    """
+    months = monthly_window_means(qs, start_year, end_year)
+    values = [r["value"] for r in months if r["value"] is not None]
+    temps = [r["temperature_c"] for r in months if r["temperature_c"] is not None]
+    return {
+        "start": start_year,
+        "end": end_year,
+        "months": months,
+        "mean": round(sum(values) / len(values), 4) if values else None,
+        "mean_temperature_c": round(sum(temps) / len(temps), 2) if temps else None,
+    }
+
+
+def month_deltas(reference_months, other_months):
+    """Per-month change from one window to another, so no chart or tooltip recomputes it."""
+    deltas = []
+    for ref, other in zip(reference_months, other_months):
+        pair = (ref["value"], other["value"])
+        temps = (ref["temperature_c"], other["temperature_c"])
+        deltas.append({
+            "month": ref["month"],
+            "delta": round(pair[1] - pair[0], 4) if None not in pair else None,
+            "delta_pct": (
+                round(100 * (pair[1] - pair[0]) / pair[0], 1)
+                if None not in pair and pair[0] >= RELATIVE_CHANGE_FLOOR else None
+            ),
+            "delta_temperature_c": round(temps[1] - temps[0], 2) if None not in temps else None,
+        })
+    return deltas
+
+
 SNAPSHOT_SCHEMA = 2  # 1 plotted the curve's end value; 2 plots the AUC index.
 
 

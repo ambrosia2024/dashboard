@@ -26,7 +26,7 @@ COLUMNS = [
     "situations_saved", "situations_reused",
     "runs", "runs_with_data", "runs_no_data",
     "combinations_tried",
-    "outcomes_viewed", "exports", "charts_viewed", "ambra_questions",
+    "outcomes_viewed", "outlooks_viewed", "outlook_edits", "exports", "charts_viewed", "ambra_questions",
     "first_activity", "last_activity", "minutes_active",
     "completed_scenario_1",
 ]
@@ -113,6 +113,8 @@ class Command(BaseCommand):
             "runs_no_data": run_stats["total"] - run_stats["with_data"],
             "combinations_tried": combinations,
             "outcomes_viewed": counts.get(UserEvent.Event.OUTCOME_VIEWED, 0),
+            "outlooks_viewed": counts.get(UserEvent.Event.OUTLOOK_VIEWED, 0),
+            "outlook_edits": counts.get(UserEvent.Event.OUTLOOK_EDITED, 0),
             "exports": counts.get(UserEvent.Event.EXPORTED, 0),
             "charts_viewed": counts.get(UserEvent.Event.CHART_VIEWED, 0),
             "ambra_questions": counts.get(UserEvent.Event.AMBRA_ASKED, 0),

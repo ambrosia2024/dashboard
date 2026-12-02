@@ -545,3 +545,242 @@ class PathogenApiTimeScaleTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("timeScale", response.json()["error"])
+
+
+from unittest.mock import patch
+
+from lumenix.services import outlook as outlook_service
+
+
+class OutlookWindowRuleTests(SimpleTestCase):
+    """Default windows from a run's years, and the rules on changed ones. Year pinned to 2026."""
+
+    def windows(self, lo, hi, this_year=2026):
+        return outlook_service.default_windows(lo, hi, this_year)
+
+    def test_full_range_uses_the_named_periods(self):
+        self.assertEqual(self.windows(1971, 2095), {
+            "recent": (2006, 2025), "short": (2026, 2035), "medium": (2041, 2060), "long": (2076, 2095),
+        })
+
+    def test_narrower_future_is_split_into_equal_thirds(self):
+        w = self.windows(2010, 2060)
+        self.assertEqual(w["recent"], (2010, 2025), "recent past is clipped to the run's start")
+        self.assertEqual((w["short"], w["medium"], w["long"]), ((2026, 2037), (2038, 2049), (2050, 2060)))
+
+    def test_ten_to_fourteen_future_years_give_two_windows(self):
+        w = self.windows(2000, 2037)
+        self.assertEqual((w["short"], w["medium"], w["long"]), ((2026, 2031), (2032, 2037), None))
+
+    def test_five_to_nine_future_years_give_one_window(self):
+        w = self.windows(2000, 2032)
+        self.assertEqual((w["short"], w["medium"], w["long"]), ((2026, 2032), None, None))
+
+    def test_run_in_the_past_has_no_horizons_and_says_why(self):
+        w = self.windows(1990, 2019)
+        self.assertEqual(w["recent"], (2006, 2019))
+        self.assertEqual((w["short"], w["medium"], w["long"]), (None, None, None))
+        self.assertIn("ends in 2019", outlook_service.unavailable_reason(1990, 2019, 2026))
+
+    def test_run_starting_in_the_future_has_no_recent_past(self):
+        w = self.windows(2030, 2095)
+        self.assertIsNone(w["recent"])
+        self.assertEqual((w["short"], w["medium"], w["long"]), ((2030, 2051), (2052, 2073), (2074, 2095)))
+
+    def test_named_periods_give_way_once_the_short_term_would_reach_mid_century(self):
+        w = self.windows(1971, 2095, this_year=2033)
+        self.assertEqual((w["short"], w["medium"], w["long"]), ((2033, 2053), (2054, 2074), (2075, 2095)))
+
+    def test_available_runs_have_no_reason(self):
+        self.assertEqual(outlook_service.unavailable_reason(1971, 2095, 2026), "")
+
+    def test_changed_windows_are_validated(self):
+        resolve = lambda overrides: outlook_service.resolve_windows(1971, 2095, 2026, overrides)
+        cases = {
+            "at least 5 years": {"short": (2026, 2028)},
+            "ends before it starts": {"short": (2035, 2026)},
+            "must lie within 1971–2095": {"long": (2080, 2099)},
+            "must start after the short term ends (2035)": {"medium": (2030, 2050)},
+        }
+        for message, overrides in cases.items():
+            with self.subTest(message=message):
+                with self.assertRaisesMessage(outlook_service.OutlookError, message):
+                    resolve(overrides)
+        self.assertEqual(resolve({"short": (2026, 2030)})["short"], (2026, 2030))
+
+    def test_query_parameters_need_both_ends_and_real_years(self):
+        with self.assertRaisesMessage(outlook_service.OutlookError, "give both a start and an end year"):
+            outlook_service.parse_overrides({"short_start": "2026"})
+        with self.assertRaisesMessage(outlook_service.OutlookError, "between 1900 and 2100"):
+            outlook_service.parse_overrides({"short_start": "20x6", "short_end": "2035"})
+        self.assertEqual(outlook_service.parse_overrides({"long_start": "2070", "long_end": "2095"}),
+                         {"long": (2070, 2095)})
+
+
+class OutlookEndpointTests(TestCase):
+    """
+    The outlook against synthetic records with known answers: the index steps
+    10 / 20 / 30 / 40 across the four default windows, temperature 12 / 13 / 14 / 15,
+    and every July from 2026 on is 6 higher, so July is the month that rises most.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import AssessmentRun, Concept, PathogenConcentrationRecord, UserProfile, Vocabulary
+
+        cls.user = get_user_model().objects.create_user("outlooker", password="x", first_name="Out", last_name="Look")
+        UserProfile.objects.update_or_create(user=cls.user, defaults={"role": "farmer"})
+        cls.other = get_user_model().objects.create_user("someone", password="x", first_name="Some", last_name="One")
+        UserProfile.objects.update_or_create(user=cls.other, defaults={"role": "farmer"})
+
+        vocab = Vocabulary.objects.create(id="plants")
+        crop = Concept.objects.create(vocabulary=vocab, uri="https://example.org/vocab#concept/plant/lettuce")
+        hazard = Concept.objects.create(vocabulary=vocab, uri="https://example.org/vocab#concept/pathogen/salmonella")
+
+        def level(year):
+            return 0 if year < 2026 else 1 if year <= 2040 else 2 if year <= 2075 else 3
+
+        rows = []
+        for year in range(2000, 2096):
+            for month in range(1, 13):
+                step = level(year)
+                bump = 6.0 if (month == 7 and year >= 2026) else 0.0
+                rows.append(PathogenConcentrationRecord(
+                    plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+                    observed_on=date(year, month, 1), pathogen_model_value=1.0,
+                    growth_potential_auc=10.0 * (step + 1) + bump, temperature_c=12.0 + step, status=1,
+                ))
+        PathogenConcentrationRecord.objects.bulk_create(rows)
+
+        common = dict(user=cls.user, nuts2_code="ZZ99", nuts2_name="Testland", crop=crop, hazard=hazard,
+                      resolution="yearly", run_status="completed", snapshot={})
+        cls.full_run = AssessmentRun.objects.create(name="full", start_date=date(2000, 1, 1), end_date=date(2095, 12, 31), **common)
+        cls.past_run = AssessmentRun.objects.create(name="past", start_date=date(2000, 1, 1), end_date=date(2019, 12, 31), **common)
+
+    def setUp(self):
+        patcher = patch("lumenix.services.outlook.current_year", return_value=2026)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client.force_login(self.user)
+
+    def get(self, params=None, run=None):
+        return self.client.get(reverse("assessment-outlook-data", args=[(run or self.full_run).id]), params or {})
+
+    def test_default_windows_and_their_numbers(self):
+        data = self.get().json()
+        by_key = {w["key"]: w for w in data["windows"]}
+        self.assertEqual([w["key"] for w in data["windows"]], ["recent", "short", "medium", "long"])
+        self.assertEqual(data["range"], {"start": 2000, "end": 2095})
+        self.assertEqual((by_key["short"]["start"], by_key["short"]["end"]), (2026, 2035))
+        self.assertEqual(by_key["recent"]["mean"], 10.0)
+        self.assertIsNone(by_key["recent"]["change"])
+        # Eleven months at 20 and a July at 26.
+        self.assertEqual(by_key["short"]["mean"], 20.5)
+        self.assertEqual(by_key["short"]["change"]["mean_delta"], 10.5)
+        self.assertEqual(by_key["short"]["change"]["mean_delta_pct"], 105.0)
+        self.assertEqual(by_key["long"]["change"]["mean_delta"], 30.5)
+        self.assertEqual(by_key["medium"]["change"]["temperature_delta_c"], 2.0)
+        self.assertEqual(by_key["long"]["change"]["temperature_delta_c"], 3.0)
+        self.assertEqual(by_key["short"]["change"]["largest_rise_month"], 7)
+        self.assertEqual(by_key["short"]["change"]["months_rising"], 12)
+        self.assertEqual(data["edited"], [])
+
+    def test_single_year_spread_counts_complete_years(self):
+        from lumenix.models import PathogenConcentrationRecord
+
+        PathogenConcentrationRecord.objects.filter(observed_on__year=2010).update(growth_potential_auc=14.0)
+        recent = self.get().json()["windows"][0]
+        self.assertEqual(recent["spread"], {"low": 10.0, "low_year": 2006, "high": 14.0, "high_year": 2010, "years": 20})
+
+    def test_changed_window_is_used_and_logged(self):
+        from lumenix.models import UserEvent
+
+        data = self.get({"short_start": "2026", "short_end": "2030"}).json()
+        short = next(w for w in data["windows"] if w["key"] == "short")
+        self.assertEqual((short["start"], short["end"]), (2026, 2030))
+        self.assertEqual(data["edited"], ["short"])
+        self.assertEqual(data["defaults"]["short"], [2026, 2035], "the defaults still travel for the reset hint")
+        event = UserEvent.objects.get(event=UserEvent.Event.OUTLOOK_EDITED)
+        self.assertEqual(event.payload, {"run_id": self.full_run.id, "windows": {"short": [2026, 2030]}})
+
+    def test_invalid_window_is_refused_with_the_reason(self):
+        for params, message in (
+            ({"short_start": "2026", "short_end": "2027"}, "at least 5 years"),
+            ({"medium_start": "2030", "medium_end": "2050"}, "must start after the short term ends (2035)"),
+            ({"long_start": "2080", "long_end": "2099"}, "must lie within 2000–2095"),
+            ({"short_start": "2026"}, "give both a start and an end year"),
+        ):
+            with self.subTest(params=params):
+                resp = self.get(params)
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(message, resp.json()["error"])
+
+    def test_default_view_is_frozen_with_the_run_and_edits_are_not(self):
+        self.get()
+        self.get({"short_start": "2026", "short_end": "2030"})
+        self.full_run.refresh_from_db()
+        keys = [k for k in (self.full_run.snapshot.get("derived") or {}) if k.startswith("outlook:")]
+        self.assertEqual(len(keys), 1, "only the default view is cached")
+
+    def test_run_without_future_years_is_refused(self):
+        resp = self.get(run=self.past_run)
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("ends in 2019", resp.json()["error"])
+
+    def test_only_the_owner_can_read_it(self):
+        self.client.force_login(self.other)
+        self.assertEqual(self.get().status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.get().status_code, 302)
+
+    def test_outlook_page_renders_and_is_logged(self):
+        from lumenix.models import UserEvent
+
+        resp = self.client.get(reverse("assessment-outlook", args=[self.full_run.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Seasonal profile per window")
+        self.assertContains(resp, reverse("assessment-outlook-data", args=[self.full_run.id]))
+        self.assertTrue(UserEvent.objects.filter(event=UserEvent.Event.OUTLOOK_VIEWED, payload__run_id=self.full_run.id).exists())
+
+    def test_outlook_page_explains_a_run_without_future_years(self):
+        resp = self.client.get(reverse("assessment-outlook", args=[self.past_run.id]))
+        self.assertContains(resp, "No outlook for this run.")
+        self.assertContains(resp, "ends in 2019")
+        self.assertNotContains(resp, "Seasonal profile per window")
+
+    def test_outcome_page_links_to_the_outlook_or_says_why_not(self):
+        live = self.client.get(reverse("assessment-outcome", args=[self.full_run.id]))
+        self.assertContains(live, f'href="{reverse("assessment-outlook", args=[self.full_run.id])}"')
+        past = self.client.get(reverse("assessment-outcome", args=[self.past_run.id]))
+        self.assertNotContains(past, f'href="{reverse("assessment-outlook", args=[self.past_run.id])}"')
+        self.assertContains(past, "ends in 2019")
+
+
+class OutcomePageWithoutProvenanceTests(TestCase):
+    """
+    A run whose records carry no provenance - every "no data" run, since its
+    query is empty - stores provenance as {}. The outcome page passes
+    provenance.model_title as a filter argument, and Django raises on a missing
+    filter argument rather than rendering it blank, so the page was a 500.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import AssessmentRun, Concept, UserProfile, Vocabulary
+
+        cls.user = get_user_model().objects.create_user("nodata", password="x", first_name="No", last_name="Data")
+        UserProfile.objects.update_or_create(user=cls.user, defaults={"role": "farmer"})
+        vocab = Vocabulary.objects.create(id="plants")
+        crop = Concept.objects.create(vocabulary=vocab, uri="https://example.org/vocab#concept/plant/lettuce")
+        hazard = Concept.objects.create(vocabulary=vocab, uri="https://example.org/vocab#concept/pathogen/salmonella")
+        cls.empty = AssessmentRun.objects.create(
+            user=cls.user, name="nothing here", nuts2_code="ZZ00", nuts2_name="Nowhere",
+            crop=crop, hazard=hazard, start_date=date(2000, 1, 1), end_date=date(2050, 12, 31),
+            resolution="yearly", run_status="no_data", snapshot={},
+        )
+
+    def test_no_data_run_outcome_page_renders(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse("assessment-outcome", args=[self.empty.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "No data is available for these inputs.")

@@ -28,9 +28,10 @@ from django.views.generic import TemplateView
 
 from lumenix.models import AssessmentRun, NutsRegion, PathogenConcept, PlantConcept, SavedSituation, UserEvent
 from lumenix.services.events import log_event
+from lumenix.services import outlook
 from lumenix.services.assessment import (
-    RELATIVE_CHANGE_FLOOR, SNAPSHOT_SCHEMA, aggregate_series, build_snapshot, geographic_means,
-    monthly_window_means, regional_change, seasonal_matrix, variability,
+    SNAPSHOT_SCHEMA, aggregate_series, build_snapshot, geographic_means,
+    month_deltas, regional_change, seasonal_matrix, variability, window_summary,
 )
 from lumenix.views.pathogen_api import _models_for_queryset, _resolve_pathogen_queryset
 
@@ -452,7 +453,11 @@ class AssessmentOutcomeView(_OwnedRunMixin, TemplateView):
             "snapshot": snap,
             "snapshot_json": json.dumps(snap),
             "stats": stats,
-            "provenance": snap.get("provenance") or {},
+            # Keys present even when empty: the template passes provenance.model_title
+            # as a filter argument, and Django raises on a missing filter argument
+            # instead of rendering it blank. A "no data" run stores provenance as {},
+            # so its outcome page was a 500.
+            "provenance": {"model_id": "", "model_title": "", "variable_name": "", **(snap.get("provenance") or {})},
             "variability": snap.get("variability") or {},
             "retrieved_at": retrieved_at,
             "role_hints": role_hints_for(self.request.user)[0],
@@ -460,6 +465,9 @@ class AssessmentOutcomeView(_OwnedRunMixin, TemplateView):
             "role_article": "an" if role_hints_for(self.request.user)[1][:1] in "aeiou" else "a",
             "newer_runs": run.reruns.filter(status=1).order_by("-created_at")[:3],
             "show_technical": getattr(getattr(self.request.user, "profile", None), "show_technical_details", False),
+            "outlook_unavailable": outlook.unavailable_reason(
+                run.start_date.year, run.end_date.year, outlook.current_year()
+            ),
         })
         return ctx
 
@@ -579,34 +587,12 @@ class AssessmentGrowthComparisonView(_OwnedRunMixin, View):
             plant, pathogen, run.nuts2_code, start_date=run.start_date, end_date=run.end_date
         )
 
-        def window(start, end):
-            months = monthly_window_means(qs, start, end)
-            values = [r["value"] for r in months if r["value"] is not None]
-            temps = [r["temperature_c"] for r in months if r["temperature_c"] is not None]
-            return {
-                "start": start,
-                "end": end,
-                "months": months,
-                "mean": round(sum(values) / len(values), 4) if values else None,
-                "mean_temperature_c": round(sum(temps) / len(temps), 2) if temps else None,
-            }
-
-        baseline, future = window(b1, b2), window(f1, f2)
-        # Per-month deltas so the chart and its tooltip never recompute them.
-        deltas = []
-        for base_month, future_month in zip(baseline["months"], future["months"]):
-            pair = (base_month["value"], future_month["value"])
-            temps = (base_month["temperature_c"], future_month["temperature_c"])
-            deltas.append({
-                "month": base_month["month"],
-                "delta": round(pair[1] - pair[0], 4) if None not in pair else None,
-                "delta_pct": (
-                    round(100 * (pair[1] - pair[0]) / pair[0], 1)
-                    if None not in pair and pair[0] >= RELATIVE_CHANGE_FLOOR else None
-                ),
-                "delta_temperature_c": round(temps[1] - temps[0], 2) if None not in temps else None,
-            })
-        return JsonResponse({"baseline": baseline, "future": future, "deltas": deltas})
+        baseline, future = window_summary(qs, b1, b2), window_summary(qs, f1, f2)
+        return JsonResponse({
+            "baseline": baseline,
+            "future": future,
+            "deltas": month_deltas(baseline["months"], future["months"]),
+        })
 
     def _windows(self, request, run):
         lo, hi = run.start_date.year, run.end_date.year
@@ -646,6 +632,87 @@ class AssessmentGrowthComparisonView(_OwnedRunMixin, View):
                     f"a single year shows weather, not climate."
                 )
         return (b1, b2), (f1, f2)
+
+
+class AssessmentOutlookView(_OwnedRunMixin, TemplateView):
+    """
+    Short, medium and long-term outlook for one run, on its own page so the
+    outcome page does not grow another card. The numbers come from
+    AssessmentOutlookDataView; this only frames them.
+    """
+
+    template_name = "lumenix/assessment_outlook.html"
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        run = self.get_run()
+        this_year = outlook.current_year()
+        log_event(self.request, UserEvent.Event.OUTLOOK_VIEWED, run_id=run.id)
+        ctx.update({
+            "run": run,
+            "this_year": this_year,
+            "unavailable": outlook.unavailable_reason(run.start_date.year, run.end_date.year, this_year),
+            "min_window_years": outlook.MIN_WINDOW_YEARS,
+            "recent_past_years": outlook.RECENT_PAST_YEARS,
+            "short_term_years": outlook.SHORT_TERM_YEARS,
+            "mid_century": outlook.MID_CENTURY,
+            "end_of_data": outlook.END_OF_DATA,
+        })
+        return ctx
+
+
+class AssessmentOutlookDataView(_OwnedRunMixin, View):
+    """
+    The outlook's windows and numbers. Windows default from the run's years
+    with data (see services.outlook.default_windows) and can be changed with
+    <key>_start / <key>_end parameters, validated server-side.
+
+    The default view is frozen with the run like the other derived datasets;
+    changed windows are computed on request, since caching every combination a
+    user tries would grow the snapshot without bound.
+    """
+
+    def get(self, request, *args, **kwargs):
+        run = self.get_run()
+        plant = concept_identifier(run.crop) if run.crop else ""
+        pathogen = concept_identifier(run.hazard) if run.hazard else ""
+        qs, _ = _resolve_pathogen_queryset(
+            plant, pathogen, run.nuts2_code, start_date=run.start_date, end_date=run.end_date
+        )
+        # The run's own years, narrowed to the data: a run ending in 2100 has
+        # nothing after 2095, and its windows should not reach into the gap.
+        span = qs.aggregate(first=Min("observed_on"), last=Max("observed_on"))
+        if not span["first"]:
+            return JsonResponse({"error": "No data is available for this run."}, status=404)
+        lo, hi = span["first"].year, span["last"].year
+        this_year = outlook.current_year()
+
+        try:
+            overrides = outlook.parse_overrides(request.GET)
+            windows = outlook.resolve_windows(lo, hi, this_year, overrides)
+        except outlook.OutlookError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+        if not any(windows[key] for key in outlook.HORIZONS):
+            return JsonResponse({"error": outlook.unavailable_reason(lo, hi, this_year)}, status=400)
+
+        if overrides:
+            log_event(request, UserEvent.Event.OUTLOOK_EDITED, run_id=run.id,
+                      windows={key: list(years) for key, years in overrides.items()})
+            data = outlook.build_outlook(qs, windows)
+        else:
+            signature = ",".join(f"{key}{w[0]}-{w[1]}" for key, w in windows.items() if w)
+            data = _cached_derived(run, f"outlook:{signature}", lambda: outlook.build_outlook(qs, windows))
+
+        defaults = outlook.default_windows(lo, hi, this_year)
+        return JsonResponse({
+            "this_year": this_year,
+            "range": {"start": lo, "end": hi},
+            "defaults": {key: (list(w) if w else None) for key, w in defaults.items()},
+            "edited": sorted(overrides),
+            "windows": data,
+            "min_window_years": outlook.MIN_WINDOW_YEARS,
+            "unit": "log₁₀ CFU/g × h",
+        })
 
 
 class AssessmentSeasonalView(_OwnedRunMixin, View):

@@ -13,7 +13,8 @@ from .views.situations import (
 )
 from .views.assessment import (
     AssessmentCreateView, AssessmentExportView, AssessmentGeographicView, AssessmentOutcomeView,
-    AssessmentGrowthComparisonView, AssessmentRegionalChangeView, AssessmentRunAgainView, AssessmentSeasonalView, FutureConceptView,
+    AssessmentGrowthComparisonView, AssessmentOutlookDataView, AssessmentOutlookView, AssessmentRegionalChangeView,
+    AssessmentRunAgainView, AssessmentSeasonalView, FutureConceptView,
 )
 
 urlpatterns = [
@@ -23,6 +24,7 @@ urlpatterns = [
     path("assessments/new/", AssessmentCreateView.as_view(), name="assessment-new"),
     path("assessments/<int:run_id>/", AssessmentOutcomeView.as_view(), name="assessment-outcome"),
     path("assessments/<int:run_id>/run-again/", AssessmentRunAgainView.as_view(), name="assessment-run-again"),
+    path("assessments/<int:run_id>/outlook/", AssessmentOutlookView.as_view(), name="assessment-outlook"),
     path("assessments/<int:run_id>/export.csv", AssessmentExportView.as_view(), name="assessment-export"),
     path("assessments/<int:run_id>/delete/", RunDeleteView.as_view(), name="assessment-delete"),
     path("assessments/<int:run_id>/ambra.txt", AmbraDownloadView.as_view(), name="assessment-ambra-download"),
@@ -36,6 +38,7 @@ urlpatterns = [
     path("api/assessments/<int:run_id>/growth-comparison/", AssessmentGrowthComparisonView.as_view(), name="assessment-growth-comparison"),
     path("api/assessments/<int:run_id>/regional-change/", AssessmentRegionalChangeView.as_view(), name="assessment-regional-change"),
     path("api/assessments/<int:run_id>/geographic/", AssessmentGeographicView.as_view(), name="assessment-geographic"),
+    path("api/assessments/<int:run_id>/outlook/", AssessmentOutlookDataView.as_view(), name="assessment-outlook-data"),
     path("guidance/", FutureConceptView.as_view(), {"concept": "guidance"}, name="guidance"),
     path("supply-chain/", FutureConceptView.as_view(), {"concept": "supply-chain"}, name="supply-chain"),
     path("pathogen-growth/", PathogenGrowthMapView.as_view(), name="pathogen-growth"),
