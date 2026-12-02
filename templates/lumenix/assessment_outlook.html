@@ -1,0 +1,390 @@
+{% extends 'lumenix/base/base.html' %}
+{% load static %}
+
+{% block title %}{{ run.run_code }} · Outlook · {{ run.name }}{% endblock title %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/workspace.css' %}">
+{% endblock extra_css %}
+
+{% block risk_context %}{% endblock risk_context %}
+
+{% block content %}
+<script src="{% static 'vendor/echarts/5.5.0/echarts.min.js' %}"></script>
+<div class="ws ws--wide ws--full ws-outlook">
+    <div class="ws-crumbs">
+        <nav aria-label="Progress" style="display:flex;align-items:center;gap:10px;">
+            <a href="{% url 'assessment-new' %}?run={{ run.id }}">Situation</a>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+            <a href="{% url 'assessment-outcome' run.id %}">Outcome</a>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+            <span class="is-current">Outlook</span>
+        </nav>
+    </div>
+
+    <div class="ws-head" style="margin-bottom:14px;">
+        <div>
+            <h1>Outlook <span class="ws-head-sub">· {{ run.name }}</span></h1>
+            <p><span class="ws-run-code">{{ run.run_code }}</span> · short, medium and long term within this run's period, {{ run.start_date|date:"Y" }}–{{ run.end_date|date:"Y" }}</p>
+        </div>
+        <div class="ws-head-actions">
+            <a href="{% url 'assessment-outcome' run.id %}" class="ws-btn ws-btn-secondary">← Full outcome</a>
+        </div>
+    </div>
+    <div class="ws-tags">
+        <span class="ws-tag">{{ run.crop_label }}</span>
+        <span class="ws-tag">{{ run.hazard_label }}</span>
+        <span class="ws-tag">{{ run.nuts2_name }} {{ run.nuts2_code }}</span>
+    </div>
+
+    <div class="ws-info" style="margin-bottom:22px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <span><strong>Projections, not forecasts.</strong> Each window is an average over several years from one climate model run; it does not predict any particular year. Model output from a packaged/fresh-cut product model, not validated for growth on living plants.</span>
+    </div>
+
+    {% if run.run_status == "no_data" %}
+    <div class="ws-card"><div class="ws-empty"><strong>No data is available for these inputs.</strong> Nothing was computed for this run, so there is no outlook either.</div></div>
+    {% elif unavailable %}
+    <div class="ws-card"><div class="ws-empty"><strong>No outlook for this run.</strong> {{ unavailable }}
+        <div style="margin-top:14px;"><a href="{% url 'assessment-new' %}?run={{ run.id }}" class="ws-btn ws-btn-secondary">Duplicate situation</a></div></div></div>
+    {% else %}
+    <section class="ws-card ws-chart-card">
+        <div class="ws-chart-head">
+            <div><h2>How growth potential is projected to change <button type="button" class="ws-info-btn" aria-label="How are these windows chosen?" aria-expanded="false" data-tip="tip-outlook">i</button></h2><small>{{ run.crop_label }} · {{ run.hazard_label }} · each window averaged over its years and compared with the recent past</small></div>
+            <span class="ws-badge ws-badge--derived" title="Calculated on this page from the model output - averaged over windows of years and compared. Same underlying numbers, nothing newly measured.">Derived</span>
+        </div>
+        <div id="tip-outlook" class="ws-tip" hidden>
+            <p><strong>How the windows are chosen.</strong> The <em>recent past</em> is the {{ recent_past_years }} years before {{ this_year }}, and is what every other window is compared with. When this run reaches from {{ this_year }} to {{ end_of_data.1 }}, the <em>short term</em> is the next {{ short_term_years }} years, the <em>medium term</em> is {{ mid_century.0 }}–{{ mid_century.1 }} (mid-century), and the <em>long term</em> is {{ end_of_data.0 }}–{{ end_of_data.1 }}, the last twenty years the data covers. When the run's period is narrower, its years from {{ this_year }} on are split into equal windows instead.</p>
+            <p><strong>Why several years, not one.</strong> The numbers come from one climate model run, which shows a plausible climate rather than the weather of a particular year. <em>Single years</em> on each card shows how far individual years inside the same window differ from one another - often more than the change between windows - which is why each window is an average.</p>
+            <p><strong>Changing the years.</strong> Use <em>Change</em> on any card. Each window needs at least {{ min_window_years }} years, must fall within the years this run has data for, and the windows stay in order without overlapping. Changed years are kept in the page address, so the link shows the same windows to anyone you send it to.</p>
+            <p><strong>Important:</strong> growth potential describes how favourable the temperature is for bacterial growth, assuming the bacteria are already present. It does not tell you whether they are present, how many there are, or how likely contamination or illness is.</p>
+        </div>
+        <div class="ws-ol-grid" id="ol-cards" aria-live="polite">
+            <div class="ws-chart-loading"><span class="ws-spinner"></span>Working out the outlook…</div>
+        </div>
+        <div class="ws-ol-bar">
+            <span id="ol-msg" class="ws-ol-status" role="status"></span>
+            <a href="#" id="ol-reset" hidden>Reset to the default windows</a>
+        </div>
+    </section>
+
+    <section class="ws-card ws-chart-card">
+        <div class="ws-chart-head">
+            <div><h2>Seasonal profile per window</h2><small>Mean per calendar month in each window</small></div>
+        </div>
+        <div class="ws-cmp-controls">
+            <div class="ws-ol-measure" role="radiogroup" aria-label="What the chart shows">
+                <label><input type="radio" name="ol-measure" value="value" checked> Growth potential</label>
+                <label><input type="radio" name="ol-measure" value="temperature_c"> Temperature</label>
+            </div>
+        </div>
+        <div id="ol-chart" class="ws-chart is-loading"><div class="ws-chart-loading"><span class="ws-spinner"></span>Loading the seasonal profiles…</div></div>
+        <table class="ws-cmp-table" id="ol-table" hidden>
+            <caption class="ws-stats-note" style="caption-side:bottom;text-align:left;" id="ol-table-caption"></caption>
+            <thead></thead>
+            <tbody></tbody>
+        </table>
+        <p class="ws-stats-note">Demonstrator output based on a packaged/fresh-cut product model; not validated for growth on living plants.</p>
+    </section>
+    {% endif %}
+</div>
+
+{% if run.run_status != "no_data" and not unavailable %}
+<script>
+(function () {
+    var $ = function (id) { return document.getElementById(id); };
+    var DATA_URL = "{% url 'assessment-outlook-data' run.id %}";
+    var KEYS = ["recent", "short", "medium", "long"];
+    // Ordinal ramp in the project blue, light (recent past) to dark (long term):
+    // the windows are a sequence, so the colour shows the order. Checked with the
+    // dataviz ordinal validator (monotone lightness, one hue, light end 2.17:1).
+    // The recent past is also dashed, so it never depends on lightness alone.
+    var COLOUR = { recent: "#8fb3df", short: "#5b8ccb", medium: "#376EB5", long: "#1b3f6e" };
+    var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    var MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    var INK = "#334155", MUTED = "#64748b";
+    var cards = $("ol-cards"), msg = $("ol-msg"), reset = $("ol-reset"), table = $("ol-table");
+    var chartEl = $("ol-chart"), chart = null, latest = null;
+    var state = readState();
+
+    // ---- formatting -------------------------------------------------------
+    function fmt(v, digits) { return v == null ? "—" : v.toFixed(digits); }
+    function signed(v, digits) {
+        if (v == null) { return "—"; }
+        var s = Math.abs(v).toFixed(digits);
+        if (+s === 0) { return "±" + s; }
+        return (v > 0 ? "+" : "−") + s;
+    }
+    function arrow(v) { return v == null || v === 0 ? "" : (v > 0 ? "▲ " : "▼ "); }
+    function esc(text) { return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    function years(w) { return w.start + "–" + w.end; }
+    // Errors in the danger colour, progress and confirmations in the muted ink:
+    // a confirmation painted red reads as a failure.
+    function say(text, isError) {
+        msg.textContent = text;
+        msg.classList.toggle("is-error", !!isError);
+    }
+    function measure() { return document.querySelector("input[name=ol-measure]:checked").value; }
+    function node(tag, cls, text) {
+        var el = document.createElement(tag);
+        if (cls) { el.className = cls; }
+        if (text != null) { el.textContent = text; }
+        return el;
+    }
+
+    // ---- windows in the address bar ----------------------------------------
+    function readState() {
+        var p = new URLSearchParams(window.location.search), out = {};
+        KEYS.forEach(function (k) {
+            var s = p.get(k + "_start"), e = p.get(k + "_end");
+            if (s && e) { out[k] = [s, e]; }
+        });
+        return out;
+    }
+    function toQuery(st) {
+        var p = new URLSearchParams();
+        KEYS.forEach(function (k) { if (st[k]) { p.set(k + "_start", st[k][0]); p.set(k + "_end", st[k][1]); } });
+        return p.toString();
+    }
+    function writeUrl(st) {
+        var q = toQuery(st);
+        window.history.replaceState(null, "", window.location.pathname + (q ? "?" + q : ""));
+    }
+
+    // ---- cards ---------------------------------------------------------------
+    function row(dl, label, build) {
+        var wrap = node("div"), dd = node("dd");
+        wrap.appendChild(node("dt", null, label));
+        build(dd);
+        wrap.appendChild(dd);
+        dl.appendChild(wrap);
+    }
+
+    function card(w) {
+        var art = node("article", "ws-ol-card ws-ol-card--" + w.key);
+        art.style.setProperty("--ol-colour", COLOUR[w.key]);
+        art.appendChild(node("h3", null, w.label));
+
+        var head = node("div", "ws-ol-years");
+        var span = node("span", null, years(w));
+        head.appendChild(span);
+        var edit = node("button", "ws-ol-edit", "Change");
+        edit.type = "button";
+        edit.setAttribute("aria-label", "Change the " + w.label.toLowerCase() + " years");
+        edit.setAttribute("aria-expanded", "false");
+        head.appendChild(edit);
+        art.appendChild(head);
+        if (latest.edited.indexOf(w.key) !== -1) {
+            art.appendChild(node("span", "ws-ol-mark", "Your years"));
+        }
+
+        var form = node("form", "ws-ol-form");
+        form.hidden = true;
+        var s = node("input"), e = node("input");
+        [s, e].forEach(function (input, i) {
+            input.type = "number"; input.min = latest.range.start; input.max = latest.range.end; input.required = true;
+            input.value = i === 0 ? w.start : w.end;
+            input.setAttribute("aria-label", w.label + (i === 0 ? " start year" : " end year"));
+        });
+        var apply = node("button", "ws-btn ws-btn-secondary ws-btn--sm", "Apply");
+        apply.type = "submit";
+        form.appendChild(s); form.appendChild(document.createTextNode("–")); form.appendChild(e); form.appendChild(apply);
+        var def = latest.defaults[w.key];
+        form.appendChild(node("small", null, def ? "Default " + def[0] + "–" + def[1] + " · within " + latest.range.start + "–" + latest.range.end
+                                               : "Within " + latest.range.start + "–" + latest.range.end));
+        art.appendChild(form);
+
+        edit.addEventListener("click", function () {
+            form.hidden = !form.hidden;
+            edit.setAttribute("aria-expanded", form.hidden ? "false" : "true");
+            if (!form.hidden) { s.focus(); }
+        });
+        form.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            var pending = Object.assign({}, state);
+            pending[w.key] = [s.value, e.value];
+            load(pending, w.label);
+        });
+
+        var dl = node("dl"), c = w.change;
+        row(dl, "Growth potential", function (dd) {
+            dd.appendChild(node("strong", null, fmt(w.mean, 2)));
+            if (w.key === "recent") {
+                dd.appendChild(node("span", "ws-ol-delta", "Reference for the other windows"));
+            } else if (c && c.mean_delta != null) {
+                dd.appendChild(node("span", "ws-ol-delta",
+                    arrow(c.mean_delta) + signed(c.mean_delta, 2) +
+                    (c.mean_delta_pct == null ? "" : " (" + signed(c.mean_delta_pct, 0) + "%)") + " vs recent past"));
+            } else {
+                dd.appendChild(node("span", "ws-ol-delta", "No recent-past window in this run to compare with"));
+            }
+        });
+        row(dl, "Temperature", function (dd) {
+            dd.appendChild(document.createTextNode(fmt(w.mean_temperature_c, 1) + " °C"));
+            if (c && c.temperature_delta_c != null) {
+                dd.appendChild(node("span", "ws-ol-delta", signed(c.temperature_delta_c, 1) + " °C vs recent past"));
+            }
+        });
+        if (c) {
+            row(dl, "Through the year", function (dd) {
+                dd.textContent = c.months_rising === 0
+                    ? "Lower or unchanged in every month"
+                    : "Higher in " + c.months_rising + " of 12 months" +
+                      (c.largest_rise_month ? "; most in " + MONTHS_LONG[c.largest_rise_month - 1] : "");
+            });
+        }
+        row(dl, "Single years", function (dd) {
+            dd.textContent = w.spread
+                ? fmt(w.spread.low, 2) + " (" + w.spread.low_year + ") to " + fmt(w.spread.high, 2) + " (" + w.spread.high_year + ")"
+                : "Not enough complete years";
+        });
+        art.appendChild(dl);
+        return art;
+    }
+
+    // ---- chart: one measure, one axis ----------------------------------------
+    function tooltip(params) {
+        if (!params.length || !latest) { return ""; }
+        var i = params[0].dataIndex, m = measure(), digits = m === "value" ? 2 : 1, unit = m === "value" ? "" : " °C";
+        var ref = latest.windows.filter(function (w) { return w.key === "recent"; })[0];
+        var lines = ["<strong>" + MONTHS_LONG[i] + "</strong>"];
+        params.forEach(function (p) {
+            var w = latest.windows[p.seriesIndex], v = w.months[i][m];
+            var line = p.marker + esc(w.label) + ": " + fmt(v, digits) + unit;
+            if (ref && w.key !== "recent") {
+                var r = ref.months[i][m];
+                if (v != null && r != null) { line += " (" + signed(v - r, digits) + unit + ")"; }
+            }
+            lines.push(line);
+        });
+        return lines.join("<br>");
+    }
+
+    function renderChart() {
+        var m = measure(), unit = m === "value" ? latest.unit : "°C";
+        if (!chart) {
+            // Clear the placeholder once only: emptying the container after init
+            // would destroy the canvas ECharts draws into.
+            chartEl.classList.remove("is-loading"); chartEl.innerHTML = "";
+            chart = echarts.init(chartEl);
+            window.addEventListener("resize", function () { chart.resize(); });
+        }
+        chart.setOption({
+            grid: { left: 62, right: 104, top: 30, bottom: 64 },
+            legend: { bottom: 0, type: "scroll", textStyle: { color: MUTED } },
+            tooltip: { trigger: "axis", formatter: tooltip },
+            xAxis: { type: "category", data: MONTHS, boundaryGap: false,
+                     axisLine: { lineStyle: { color: "#dce3ed" } }, axisLabel: { color: MUTED } },
+            yAxis: { type: "value", name: unit, scale: m === "temperature_c",
+                     nameTextStyle: { color: MUTED }, axisLabel: { color: MUTED },
+                     splitLine: { lineStyle: { color: "#eef2f7" } } },
+            series: latest.windows.map(function (w) {
+                return {
+                    name: w.label + " (" + years(w) + ")", type: "line", smooth: true,
+                    symbol: "circle", symbolSize: 8, showSymbol: false,
+                    lineStyle: { width: 2, color: COLOUR[w.key], type: w.key === "recent" ? "dashed" : "solid" },
+                    itemStyle: { color: COLOUR[w.key] },
+                    emphasis: { focus: "series" },
+                    // Direct labels at the line ends, in the text ink, so identity
+                    // never rests on colour alone; nudged apart where they meet.
+                    endLabel: { show: true, formatter: w.label, color: INK, fontSize: 11 },
+                    labelLayout: { moveOverlap: "shiftY" },
+                    data: w.months.map(function (r) { return r[m]; })
+                };
+            })
+        }, true);
+    }
+
+    // ---- table: the same numbers, readable without the chart ----------------
+    function renderTable() {
+        var m = measure(), digits = m === "value" ? 2 : 1;
+        var ref = latest.windows.filter(function (w) { return w.key === "recent"; })[0];
+        var head = table.querySelector("thead"), body = table.querySelector("tbody");
+        head.innerHTML = ""; body.innerHTML = "";
+        var tr = node("tr");
+        tr.appendChild(node("th", null, "Month"));
+        latest.windows.forEach(function (w) {
+            tr.appendChild(node("th", null, w.label + " " + years(w)));
+            if (ref && w.key !== "recent") { tr.appendChild(node("th", null, "Δ")); }
+        });
+        head.appendChild(tr);
+        MONTHS.forEach(function (name, i) {
+            var r = node("tr");
+            r.appendChild(node("td", null, name));
+            latest.windows.forEach(function (w) {
+                var v = w.months[i][m];
+                r.appendChild(node("td", "ws-num", fmt(v, digits)));
+                if (ref && w.key !== "recent") {
+                    var b = ref.months[i][m];
+                    r.appendChild(node("td", "ws-num", v == null || b == null ? "—" : signed(v - b, digits)));
+                }
+            });
+            body.appendChild(r);
+        });
+        $("ol-table-caption").textContent = (m === "value" ? "Growth potential (" + latest.unit + ")" : "Temperature (°C)") +
+            (ref ? ", with each window's change against the recent past (Δ)." : ".");
+        table.hidden = false;
+    }
+
+    function render() {
+        cards.innerHTML = "";
+        latest.windows.forEach(function (w) { cards.appendChild(card(w)); });
+        reset.hidden = latest.edited.length === 0;
+        renderChart();
+        renderTable();
+    }
+
+    // ---- loading --------------------------------------------------------------
+    // A rejected edit keeps the last good view and the last good address, so the
+    // page never shows numbers for windows other than the ones on the cards.
+    function load(pending, editing) {
+        var q = toQuery(pending);
+        say(editing ? "Updating…" : "", false);
+        return fetch(DATA_URL + (q ? "?" + q : ""), { headers: { Accept: "application/json" }, credentials: "same-origin" })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+            .then(function (res) {
+                if (!res.ok) {
+                    say(res.d.error || "The outlook could not be computed.", true);
+                    if (!latest && Object.keys(pending).length) {
+                        // A shared link with years that no longer fit: fall back to the defaults.
+                        say(msg.textContent + " Showing the default windows instead.", true);
+                        state = {}; writeUrl(state);
+                        return load({}, null);
+                    }
+                    if (!latest) { cards.innerHTML = ""; }
+                    return false;
+                }
+                state = pending; writeUrl(state);
+                latest = res.d;
+                say(editing ? editing + " updated." : "", false);
+                render();
+                return true;
+            })
+            .catch(function () {
+                say("The outlook could not be loaded.", true);
+                if (!latest) { cards.innerHTML = ""; }
+                return false;
+            });
+    }
+
+    reset.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        load({}, "Windows");
+    });
+    document.querySelectorAll("input[name=ol-measure]").forEach(function (input) {
+        input.addEventListener("change", function () { if (latest) { renderChart(); renderTable(); } });
+    });
+    document.querySelectorAll(".ws-info-btn").forEach(function (btn) {
+        var tip = document.getElementById(btn.dataset.tip);
+        if (!tip) { return; }
+        btn.addEventListener("click", function () {
+            tip.hidden = !tip.hidden;
+            btn.setAttribute("aria-expanded", tip.hidden ? "false" : "true");
+        });
+    });
+
+    load(state, null);
+})();
+</script>
+{% endif %}
+{% endblock content %}

@@ -773,3 +773,38 @@ body.ws-modal-open { overflow: hidden; }
 .ws-cmp-table td { padding: 5px 8px; border-bottom: 1px solid var(--ws-border); color: var(--ws-ink); }
 .ws-cmp-table tr:last-child td { border-bottom: 0; }
 .ws-cmp-table .ws-num { font-variant-numeric: tabular-nums; }
+
+/* ---- Outlook: short, medium and long term (assessment_outlook.html) ----- */
+.ws-btn.is-disabled { opacity: .55; cursor: not-allowed; pointer-events: none; }
+.ws-head-note { display: block; max-width: 300px; margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ws-muted); }
+.ws-ol-status { font-size: 12.5px; color: var(--ws-muted); }
+.ws-ol-status.is-error { color: var(--ws-danger); }
+.ws-ol-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 8px; }
+/* The top rule carries the window's ramp colour, so identity sits on a mark
+   beside the text and the text itself stays in the text inks. */
+.ws-ol-card {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 16px 18px; border: 1px solid var(--ws-border); border-radius: 12px; background: #fff;
+    border-top: 4px solid var(--ol-colour, var(--ws-blue));
+}
+.ws-ol-card--recent { border-top-style: dashed; }
+.ws-ol-card h3 { margin: 0; font-size: 12.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--ws-label); }
+.ws-ol-years { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 16px; font-weight: 600; color: var(--ws-ink); font-variant-numeric: tabular-nums; }
+.ws-ol-edit { border: 0; background: none; padding: 0; font-size: 12.5px; font-weight: 500; color: var(--ws-blue); cursor: pointer; }
+.ws-ol-edit:hover, .ws-ol-edit:focus-visible { text-decoration: underline; }
+.ws-ol-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ws-label); }
+.ws-ol-form input { width: 70px; padding: 4px 6px; border: 1px solid var(--ws-border); border-radius: 7px; font-size: 13px; color: var(--ws-ink); }
+.ws-ol-form small { flex-basis: 100%; color: var(--ws-muted); }
+.ws-ol-card dl { display: grid; gap: 10px; margin: 0; }
+.ws-ol-card dt { font-size: 11px; color: var(--ws-muted); text-transform: uppercase; letter-spacing: .04em; }
+.ws-ol-card dd { margin: 2px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--ws-ink); font-variant-numeric: tabular-nums; }
+.ws-ol-card dd strong { font-size: 21px; font-weight: 700; }
+.ws-ol-delta { display: block; font-size: 12.5px; color: var(--ws-label); }
+.ws-ol-mark { font-size: 11px; color: var(--ws-muted); }
+.ws-ol-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 14px; min-height: 20px; font-size: 12.5px; }
+.ws-ol-bar a { color: var(--ws-blue); }
+.ws-ol-measure { display: inline-flex; border: 1px solid var(--ws-border); border-radius: 8px; overflow: hidden; }
+.ws-ol-measure label { margin: 0; padding: 5px 12px; font-size: 12.5px; color: var(--ws-label); cursor: pointer; }
+.ws-ol-measure input { position: absolute; opacity: 0; pointer-events: none; }
+.ws-ol-measure label:has(input:checked) { background: var(--ws-blue-soft); color: var(--ws-ink); font-weight: 600; }
+.ws-ol-measure label:has(input:focus-visible) { outline: 2px solid var(--ws-blue); outline-offset: -2px; }

@@ -36,6 +36,18 @@
             <h1>{{ run.name }} <span class="ws-head-sub">· {{ run.start_date|date:"M Y" }} – {{ run.end_date|date:"M Y" }}</span></h1>
             <p><span class="ws-run-code">{{ run.run_code }}</span> · v{{ run.version }} · run {{ run.created_at|date:"j M Y, H:i" }}{% if run.parent_run %} · rerun of <a href="{% url 'assessment-outcome' run.parent_run.id %}">{{ run.parent_run.run_code }}</a>{% endif %}</p>
         </div>
+        {% if run.run_status != "no_data" %}
+        <div class="ws-head-actions">
+            {% if outlook_unavailable %}
+            <div>
+                <span class="ws-btn ws-btn-secondary is-disabled" aria-disabled="true">Short, medium &amp; long term</span>
+                <small class="ws-head-note">{{ outlook_unavailable }}</small>
+            </div>
+            {% else %}
+            <a href="{% url 'assessment-outlook' run.id %}" class="ws-btn ws-btn-primary">Short, medium &amp; long term →</a>
+            {% endif %}
+        </div>
+        {% endif %}
     </div>
     <div class="ws-tags">
         <span class="ws-tag">{{ run.crop_label }}</span>

@@ -1119,6 +1119,8 @@ class UserEvent(models.Model):
         SITUATION_SAVED = "assessment.situation_saved", "Situation saved"
         RUN_CREATED = "assessment.run_created", "Run created"
         OUTCOME_VIEWED = "assessment.outcome_viewed", "Outcome viewed"
+        OUTLOOK_VIEWED = "assessment.outlook_viewed", "Outlook viewed"
+        OUTLOOK_EDITED = "assessment.outlook_edited", "Outlook windows changed"
         RUN_AGAIN = "assessment.run_again", "Run again"
         EXPORTED = "assessment.exported", "Run exported"
         SITUATIONS_LIST = "situations.list_viewed", "Saved situations viewed"
