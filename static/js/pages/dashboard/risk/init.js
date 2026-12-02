@@ -1302,7 +1302,6 @@ function getCsrfToken() {
   return getCookie("csrftoken");
 }
 
-const PATHOGEN_DAILY_CACHE = new Map();
 
 function toApiSlug(value, fallback = "") {
   return (value || fallback)
@@ -1345,87 +1344,6 @@ function getSelectedToxinScale() {
     default:
       return "monthly";
   }
-}
-
-function normalizeRequestDate(value, fallback) {
-  const raw = (value || "").trim();
-  if (!raw) return fallback;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-
-  const slashMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (slashMatch) {
-    const [, day, month, year] = slashMatch;
-    return `${year}-${month}-${day}`;
-  }
-
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) {
-    const yyyy = parsed.getFullYear();
-    const mm = String(parsed.getMonth() + 1).padStart(2, "0");
-    const dd = String(parsed.getDate()).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
-  }
-  return fallback;
-}
-
-function buildPathogenQueryPayload() {
-  const pair = getCurrentRiskPair();
-  const startDate = normalizeRequestDate(document.getElementById("rm-start")?.value, getDefaultRiskStartDate());
-  const endDate = normalizeRequestDate(document.getElementById("rm-end")?.value, getDefaultRiskEndDate());
-  const nutsCode =
-    localStorage.getItem("lx_selected_nuts2_id")
-    || document.getElementById("rm-country")?.value
-    || "NL";
-
-  return {
-    plant: toApiSlug(pair.crop, "lettuce"),
-    pathogen: toApiSlug(pair.pathogen, "salmonella"),
-    nutsCode,
-    startDate,
-    endDate,
-    timeScale: "daily",
-  };
-}
-
-async function fetchRealPathogenRows() {
-  const payload = buildPathogenQueryPayload();
-  const cacheKey = JSON.stringify(payload);
-  // Cache the in-flight PROMISE (not just the resolved value). This dedups
-  // concurrent identical requests, so even if some caller fires repeatedly,
-  // at most one network request per payload is ever in flight. Defensive
-  // guard against request floods (net::ERR_INSUFFICIENT_RESOURCES).
-  if (PATHOGEN_DAILY_CACHE.has(cacheKey)) {
-    return PATHOGEN_DAILY_CACHE.get(cacheKey);
-  }
-
-  const requestPromise = (async () => {
-    const response = await fetch("/api/risk-charts/pathogen-concentration/query/", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRFToken": getCsrfToken(),
-      },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      let detail = `Pathogen query failed (${response.status})`;
-      try {
-        const data = await response.json();
-        if (data?.error) detail = data.error;
-      } catch (_err) {
-        // no-op
-      }
-      throw new Error(detail);
-    }
-
-    return response.json();
-  })();
-
-  // Don't keep a rejected promise cached, so a later attempt can retry.
-  requestPromise.catch(() => PATHOGEN_DAILY_CACHE.delete(cacheKey));
-  PATHOGEN_DAILY_CACHE.set(cacheKey, requestPromise);
-  return requestPromise;
 }
 
 function aggregateToxinRows(rows, scale) {
@@ -1534,14 +1452,6 @@ function toxinSourceTooltip(isLive) {
     : "Real values, loaded from the project's database.";
 }
 
-function pathogenSourceTooltip(isLive) {
-  if (!isLive) return "Made-up numbers that show how the chart works. Not real measurements.";
-  const p = window.__pathogenProvenanceCurrent;
-  return p && p.model_title
-    ? `Real values, produced by the model "${p.model_title}".`
-    : "Real values, loaded from the project's database.";
-}
-
 // Toggle the shimmer skeleton on a single chart and its card.
 function setChartSkeleton(domId, isLoading) {
   const chartEl = document.getElementById(domId);
@@ -1566,39 +1476,6 @@ function showChartLoading(domId) {
     maskColor: "rgba(255, 255, 255, 0.85)",
   });
   return chart;
-}
-
-async function renderRealPathogenChart(fallbackRows) {
-  if (!document.getElementById("pathogenConcChart")) {
-    return;
-  }
-
-  const pairLabel = getCurrentPairLabel();
-  const scale = getSelectedToxinScale();
-
-  // Show the spinner until the async fetch below resolves; the batch renderer
-  // clears every chart's skeleton on a fixed ~90ms timer, well before the
-  // live pathogen query returns.
-  const loadingChart = showChartLoading("pathogenConcChart");
-  try {
-    const data = await fetchRealPathogenRows();
-    const usedReal = Array.isArray(data?.rows) && data.rows.length > 0;
-    const dailyRows = usedReal ? data.rows : fallbackRows;
-    const pathogenRows = aggregatePathogenRows(dailyRows, scale);
-    window.__pathogenProvenanceCurrent = usedReal ? (data?.provenance || null) : null;
-    window.renderPathogenConcChart("pathogenConcChart", pathogenRows, pairLabel);
-    const pathEl = document.getElementById("pathogenExplain");
-    if (pathEl) pathEl.innerHTML = explainPathogens(pathogenRows);
-    setChartDataSourceBadge("pathogenConcChart", usedReal, pathogenSourceTooltip(usedReal));
-  } catch (err) {
-    window.__pathogenProvenanceCurrent = null;
-    window.renderPathogenConcChart("pathogenConcChart", [], pairLabel);
-    const pathEl = document.getElementById("pathogenExplain");
-    if (pathEl) pathEl.innerHTML = "<em>No synced data for the selected location / crop / hazard combination.</em>";
-    setChartDataSourceBadge("pathogenConcChart", false, "No synced data for the selected location / crop / hazard combination");
-  } finally {
-    if (loadingChart) loadingChart.hideLoading();
-  }
 }
 
 async function renderRealToxinChart(fallbackRows) {
@@ -2234,10 +2111,14 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       if (document.getElementById("pathogenConcChart")) {
-        // Demo data, like every other chart in this menu. The live query in
-        // renderRealPathogenChart is kept but not called: it plots the growth
-        // model's output under a "concentration" title, which is misleading, so
-        // it stays off until the chart is renamed and given its real unit.
+        // Demo data, like every other chart in this menu. The live query that
+        // used to back this chart was removed in December 2026: it had been
+        // dead since v3.13, and it plotted the growth model's output under a
+        // "concentration" title, which is misleading. Reinstating it needs the
+        // chart renamed and given its real unit first. The endpoint itself
+        // still exists (api/risk-charts/pathogen-concentration/query/) and now
+        // honours timeScale, so a future caller should request the scale the
+        // user picked rather than pulling every daily row.
         const pathogenRows = aggregatePathogenRows(rerows, getSelectedToxinScale());
         window.__pathogenProvenanceCurrent = null;
         window.renderPathogenConcChart("pathogenConcChart", pathogenRows, pairLabel);
