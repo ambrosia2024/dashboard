@@ -48,6 +48,15 @@
   // Start the slider at the end of the series, where the projected values are.
   function initialZoom(rows) {
     if (rows.length < 2) return { start: 0, end: 100 };
+    // Open on the rolling demo window (config.js) when the series covers it;
+    // the slider still reaches the whole run.
+    const win = window.riskDemoWindow ? window.riskDemoWindow() : null;
+    if (win) {
+      const first = rows.findIndex((r) => r.date >= win.start);
+      let last = -1;
+      for (let i = rows.length - 1; i >= 0; i--) { if (rows[i].date <= win.end) { last = i; break; } }
+      if (first >= 0 && last > first) return { start: (first / rows.length) * 100, end: ((last + 1) / rows.length) * 100 };
+    }
     const lastYear = rows[rows.length - 1].year;
     const firstShown = rows.findIndex((r) => r.year >= lastYear - INITIAL_WINDOW_YEARS);
     if (firstShown <= 0) return { start: 0, end: 100 };
@@ -65,6 +74,7 @@
 
     const showBand = opts.showBand !== false;
     const x = rows.map((r) => r.date);
+    const today = window.riskTodayMarker ? window.riskTodayMarker(rows, x) : null;
     const means = rows.map((r) => r.growth_potential_index ?? null);
     const lows = rows.map((r) => r.growth_potential_min ?? null);
     // The band is drawn as two stacked series: an invisible floor at the minimum,
@@ -91,6 +101,7 @@
       name: 'Growth potential', type: 'line', data: means,
       showSymbol: false, smooth: false,
       lineStyle: { width: 1.6, color: BRAND_BLUE }, itemStyle: { color: BRAND_BLUE },
+      markLine: today ? { symbol: 'none', silent: true, data: [today] } : undefined,
       z: 3,
     });
 

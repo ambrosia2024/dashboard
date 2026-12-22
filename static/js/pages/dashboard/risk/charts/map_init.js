@@ -43,6 +43,22 @@
     const caption  = document.getElementById('rm-caption');
     const countryEl = document.getElementById('rm-country');
 
+    // The year list and the default month follow the rolling demo window
+    // (config.js), so the map opens on the current month of the current year.
+    if (yearEl && !yearEl.options.length) {
+        const years = window.riskDemoWindow ? window.riskDemoWindow().years : [2021, 2022, 2023];
+        const current = new Date().getFullYear();
+        const preselect = years.includes(current) ? current : years[years.length - 1];
+        years.forEach((y) => {
+            const opt = document.createElement('option');
+            opt.value = String(y);
+            opt.textContent = String(y);
+            opt.selected = (y === preselect);
+            yearEl.appendChild(opt);
+        });
+    }
+    if (monthEl) monthEl.value = String(new Date().getMonth() + 1);
+
     let layer;
 
     function colour(v, metric) {

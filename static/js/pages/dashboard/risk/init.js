@@ -36,8 +36,10 @@ function pct(a, b) {
 }
 
 function monthLabel(iso) {
+  // The rows are stamped at UTC midnight; format in UTC or the label shifts a
+  // month for readers west of Greenwich.
   const d = new Date(iso);
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short" });
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", timeZone: "UTC" });
 }
 
 /* -----------------------
@@ -1263,11 +1265,12 @@ function persistToxinScaleFilter() {
   window.history.replaceState({}, "", url.toString());
 }
 
-// The chart pages no longer carry date inputs, so there is nothing to read and
-// the defaults would collapse every chart to the current year. Fall back to a
-// fixed illustrative decade instead; the growth charts bypass this entirely
-// because they are about long-term change and carry their own window controls.
+// The chart pages carry no date inputs. The demo window rolls with the calendar
+// (12 months back, 24 ahead; see config.js) so the charts never look stale and
+// the months ahead stay in view. The growth charts bypass this entirely because
+// they are about long-term change and carry their own window controls.
 function getDemoWindow() {
+  if (window.riskDemoWindow) return window.riskDemoWindow();
   const endYear = new Date().getFullYear() - 1;
   return { start: `${endYear - 9}-01-01`, end: `${endYear}-12-31` };
 }
@@ -1356,20 +1359,22 @@ function aggregateToxinRows(rows, scale) {
     const date = new Date(row.date || row.time || "");
     if (Number.isNaN(date.getTime())) return;
 
-    const year = date.getFullYear();
-    const month = date.getMonth() + 1;
+    // UTC getters: the dates are UTC midnight, and local-time reads put them a
+    // day (and so a month or a year) early for readers west of Greenwich.
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth() + 1;
     let key = "";
     let displayLabel = "";
     let bucketDate = "";
 
     if (scale === "weekly") {
       const bucketStart = new Date(date);
-      const day = bucketStart.getDay();
+      const day = bucketStart.getUTCDay();
       const mondayOffset = day === 0 ? -6 : 1 - day;
-      bucketStart.setDate(bucketStart.getDate() + mondayOffset);
-      const yyyy = bucketStart.getFullYear();
-      const mm = String(bucketStart.getMonth() + 1).padStart(2, "0");
-      const dd = String(bucketStart.getDate()).padStart(2, "0");
+      bucketStart.setUTCDate(bucketStart.getUTCDate() + mondayOffset);
+      const yyyy = bucketStart.getUTCFullYear();
+      const mm = String(bucketStart.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(bucketStart.getUTCDate()).padStart(2, "0");
       key = `${yyyy}-W${mm}${dd}`;
       displayLabel = `Week of ${yyyy}-${mm}-${dd}`;
       bucketDate = `${yyyy}-${mm}-${dd}`;
@@ -2141,8 +2146,12 @@ document.addEventListener("DOMContentLoaded", async function () {
       // heatmap needs risk_multiplier computed locally vs current period baseline
       let hmRows = null;
       if (document.getElementById("seasonalHeatmap")) {
-        const b0 = rerows.length ? rerows[0].prob_illness_pct : 0;
-        hmRows = rerows.map((r) => ({
+        // Whole calendar years, not the rolling window: the heatmap draws one row
+        // per year, and a window that starts mid-year would leave half rows.
+        const years = window.riskDemoWindow ? window.riskDemoWindow().years : null;
+        const yearRows = years ? rows.filter((r) => years.includes(r.year)) : rerows;
+        const b0 = yearRows.length ? yearRows[0].prob_illness_pct : 0;
+        hmRows = yearRows.map((r) => ({
           ...r,
           risk_multiplier: b0 > 0 ? +(r.prob_illness_pct / b0).toFixed(2) : 0,
         }));

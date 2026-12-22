@@ -1381,6 +1381,13 @@ class HistoryPageTests(TestCase):
         self.assertEqual(AdminMenuMaster.objects.get(menu_name="History").menu_route, "history")
         self.assertFalse(AdminMenuMaster.objects.filter(menu_route="/situations/?tab=history").exists())
 
+    def test_sidebar_growth_map_entry_fits_one_line(self):
+        from lumenix.models import AdminMenuMaster
+
+        row = AdminMenuMaster.objects.get(menu_route="pathogen-growth")
+        self.assertEqual(row.menu_name, "Pathogen growth")
+        self.assertEqual(row.note, "")
+
     def test_deleting_a_run_returns_to_the_history(self):
         self.client.force_login(self.user)
         response = self.client.post(reverse("assessment-delete", args=[self.earlier.id]))

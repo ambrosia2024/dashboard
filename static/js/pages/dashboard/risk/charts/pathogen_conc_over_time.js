@@ -1,4 +1,9 @@
 // Simple line for pathogen model output.
+function todayMarkLine(rows, x) {
+    const today = window.riskTodayMarker ? window.riskTodayMarker(rows, x) : null;
+    return today ? { symbol: 'none', silent: true, data: [today] } : undefined;
+}
+
 window.renderPathogenConcChart = function (domId, rows, pairLabel = "") {
     const BRAND_BLUE = '#376EB5';
     const el = document.getElementById(domId);
@@ -69,7 +74,8 @@ window.renderPathogenConcChart = function (domId, rows, pairLabel = "") {
             showSymbol: false,
             smooth: true,
             lineStyle: { width: 2, color: BRAND_BLUE },
-            data: y
+            data: y,
+            markLine: todayMarkLine(rows, x)
         }]
     }, { notMerge: false, lazyUpdate: true });
 
