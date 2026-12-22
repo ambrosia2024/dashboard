@@ -98,6 +98,8 @@ video/
 # and django-allauth's email subject/body and message templates are .txt files.
 !requirements.txt
 !templates/**/*.txt
+# Region boundary files served from /static (the earlier !static/data/** loses to *.json).
+!static/data/nuts/*.json
 
 # Markdown docs are not required at runtime. Deliberately a blanket exclusion
 # with NO allow-list: unlike .gitignore, nothing in the image ever reads a .md

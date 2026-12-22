@@ -16,12 +16,9 @@ def fetch_nuts(level: int) -> dict:
 
 
 @transaction.atomic
-def sync_nuts(level: int, reset: bool = False) -> dict:
+def sync_nuts(level: int) -> dict:
     data = fetch_nuts(level)
     rows = data.get("levels", []) or []
-
-    if reset:
-        NutsRegion.objects.filter(level=level).delete()
 
     created, updated, unchanged = 0, 0, 0
     seen_iris = set()

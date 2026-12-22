@@ -14,9 +14,9 @@ from datetime import date
 from urllib.parse import urlencode, urlparse
 
 import csv
-import json
 
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.db import transaction
 from django.db.models import Max, Min
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -451,7 +451,6 @@ class AssessmentOutcomeView(_OwnedRunMixin, TemplateView):
         ctx.update({
             "run": run,
             "snapshot": snap,
-            "snapshot_json": json.dumps(snap),
             "stats": stats,
             # Keys present even when empty: the template passes provenance.model_title
             # as a filter argument, and Django raises on a missing filter argument
@@ -520,14 +519,27 @@ class AssessmentExportView(_OwnedRunMixin, View):
 
 
 def _cached_derived(run, key, compute):
-    """Derived datasets are frozen with the run: computed once, then stored in its snapshot."""
+    """
+    Derived datasets are frozen with the run: computed once, then stored in its
+    snapshot. The outcome page requests several of them in parallel, so the
+    store step re-reads the row under a lock and merges: a plain read-modify-
+    write let the last request overwrite the others' results, and the cache
+    never filled.
+    """
     snap = run.snapshot or {}
     derived = snap.get("derived") or {}
-    if key not in derived:
-        derived[key] = compute()
+    if key in derived:
+        return derived[key]
+    value = compute()  # the slow part, outside the lock
+    with transaction.atomic():
+        fresh = AssessmentRun.objects.select_for_update().get(pk=run.pk)
+        snap = fresh.snapshot or {}
+        derived = snap.get("derived") or {}
+        derived.setdefault(key, value)  # a parallel request may have stored it first
         snap["derived"] = derived
-        run.snapshot = snap
-        run.save(update_fields=["snapshot"])
+        fresh.snapshot = snap
+        fresh.save(update_fields=["snapshot"])
+    run.snapshot = snap
     return derived[key]
 
 

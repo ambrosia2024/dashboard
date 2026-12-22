@@ -40,6 +40,9 @@ pidrive/
 *.xlsx
 *.xls
 *.txt
+# The region boundary files are .json (nginx has no MIME type for .geojson),
+# so re-allow them after the blanket *.json above: last match wins.
+!static/data/nuts/*.json
 
 celerybeat-schedule
 data/celery/
