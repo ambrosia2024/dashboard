@@ -533,15 +533,18 @@
 .ws-faint { color: var(--ws-faint) !important; font-size: 12px !important; }
 .ws-situation-actions { display: flex; align-items: center; gap: 8px; }
 .ws-menu { position: relative; }
-.ws-menu summary { list-style: none; cursor: pointer; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--ws-border); border-radius: 8px; background: #fff; color: var(--ws-muted); font-size: 18px; }
+.ws-menu > summary { list-style: none; cursor: pointer; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--ws-border); border-radius: 8px; background: #fff; color: var(--ws-muted); font-size: 18px; }
 .ws-menu summary::-webkit-details-marker { display: none; }
+.ws-menu-rename > summary { list-style: none; }
+.ws-menu-rename[open] > summary { color: var(--ws-ink); background: #f8fafc; }
 .ws-menu-body { position: absolute; right: 0; top: 40px; z-index: 20; min-width: 240px; padding: 10px; border: 1px solid var(--ws-border); border-radius: 10px; background: #fff; box-shadow: 0 10px 30px rgba(17,43,57,.10); display: flex; flex-direction: column; gap: 8px; }
 .ws-menu-body form { margin: 0; }
 .ws-menu-body .ws-btn-link { font-size: 13.5px; display: block; text-align: left; width: 100%; padding: 6px 8px; border-radius: 6px; }
 .ws-menu-body .ws-btn-link:hover { background: #f8fafc; text-decoration: none; }
 .ws-menu-body .is-danger { color: var(--ws-danger); }
-.ws-menu-form { display: flex; gap: 6px; align-items: center; }
-.ws-menu-form input { flex: 1; height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 10px; font-size: 13.5px; min-width: 0; }
+.ws-menu-form { display: flex; gap: 6px; align-items: center; padding: 6px 8px 2px; }
+.ws-menu-form input { flex: 1 1 auto; height: 34px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 10px; font-size: 13.5px; min-width: 0; }
+.ws-menu-form .ws-btn { height: 34px; padding: 0 12px; font-size: 13.5px; white-space: nowrap; }
 .ws-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 22px; }
 .ws-search { position: relative; flex: 1; min-width: 240px; }
 .ws-search svg { position: absolute; left: 12px; top: 12px; color: var(--ws-faint); }

@@ -1304,3 +1304,32 @@ class SyncLookupOnceTests(TestCase):
         self.assertEqual(t_eval.call_count, 1)
         spec.refresh_from_db()
         self.assertIsNotNone(spec.last_synced_at)
+
+
+class AssessmentFormPrefillTests(TestCase):
+    """A prefilled form edits a situation in place only when it was reopened on purpose."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import SavedSituation, UserProfile
+
+        cls.user = get_user_model().objects.create_user("prefill", password="x", first_name="P", last_name="F")
+        UserProfile.objects.update_or_create(user=cls.user, defaults={"role": "farmer"})
+        cls.situation = SavedSituation.objects.create(
+            user=cls.user, name="Last used", nuts2_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2010, 12, 31),
+        )
+
+    def test_plain_form_does_not_carry_the_last_situation_id(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("assessment-new"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"]["name"], "Last used")   # prefilled for convenience
+        self.assertEqual(response.context["form"]["situation_id"], "")   # but saved as a new one
+        self.assertEqual(response.context["form"]["save"], "")
+
+    def test_reopened_situation_is_edited_in_place(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("assessment-new") + f"?situation={self.situation.id}")
+        self.assertEqual(response.context["form"]["situation_id"], self.situation.id)
+        self.assertEqual(response.context["form"]["save"], "on")
