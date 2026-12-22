@@ -20,19 +20,28 @@ def debug_task(self):
 
 @worker_shutting_down.connect
 def release_pathogen_sync_lock(**_kwargs):
-    """Drop the auto-sync run lock when the worker stops.
+    """Drop the sync locks this worker may hold when it stops.
 
-    The lock lives in Redis, so unlike the old per-container file cache it
-    outlives the container. Without this, a `docker stop` mid-run leaves the
-    lock held for its full TTL (6h by default) and every beat tick afterwards
-    silently returns {"skipped": "already running"} while doing nothing.
+    The locks live in Redis, so unlike the old per-container file cache they
+    outlive the container. Without this, a `docker stop` mid-run leaves them
+    held for their full TTL: every beat tick silently returns
+    {"skipped": "already running"}, and every admin sync button says
+    "already running or queued".
+
+    The admin lock is shared with the vocabulary, NUTS and model syncs, which
+    run synchronously in the web process. It is only dropped here when its
+    value says a pathogen batch (which runs on this worker) holds it.
 
     Imports are deferred to keep Django out of module import time.
     """
     try:
         from django.core.cache import cache
-        from lumenix.tasks import PATHOGEN_AUTO_SYNC_LOCK_KEY
+        from lumenix.tasks import (
+            ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, PATHOGEN_AUTO_SYNC_LOCK_KEY,
+        )
 
         cache.delete(PATHOGEN_AUTO_SYNC_LOCK_KEY)
+        if cache.get(ADMIN_SYNC_LOCK_KEY) == ADMIN_SYNC_PATHOGEN_LABEL:
+            cache.delete(ADMIN_SYNC_LOCK_KEY)
     except Exception:  # shutdown path must never raise
         pass

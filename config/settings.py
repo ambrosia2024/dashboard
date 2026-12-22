@@ -269,8 +269,31 @@ else:
         }
     }
 
-# Login protection thresholds
-LOGIN_BURST_LIMIT_PER_MINUTE = int(os.getenv("LOGIN_BURST_LIMIT_PER_MINUTE", "20"))
+# Login protection thresholds (lumenix/security.py). The per-IP ones are the
+# workshop problem: a room of participants shares one public IP, so with the
+# defaults the 11th sign-in within a minute gets an arithmetic check, the 21st
+# is refused, and 15 typos lock the whole venue out for 15 minutes. Raise the
+# per-IP values in the server .env for an event; the per-account values are
+# what stop brute force and can stay.
+LOGIN_BURST_LIMIT_PER_MINUTE = int(os.getenv("LOGIN_BURST_LIMIT_PER_MINUTE", "20"))     # per IP: refuse above
+LOGIN_CHALLENGE_BURST_PER_MINUTE = int(os.getenv("LOGIN_CHALLENGE_BURST_PER_MINUTE", "10"))  # per IP: puzzle from
+LOGIN_CHALLENGE_IP_FAILURES = int(os.getenv("LOGIN_CHALLENGE_IP_FAILURES", "3"))       # per IP, 15 min: puzzle from
+LOGIN_IP_LOCK_FAILURES = int(os.getenv("LOGIN_IP_LOCK_FAILURES", "15"))                 # per IP, 15 min: lock IP
+LOGIN_CHALLENGE_IDENT_FAILURES = int(os.getenv("LOGIN_CHALLENGE_IDENT_FAILURES", "2"))  # per account: puzzle from
+LOGIN_IDENT_LOCK_FAILURES = int(os.getenv("LOGIN_IDENT_LOCK_FAILURES", "8"))            # per account, 15 min: lock
+
+# django-allauth keeps its own limits on top: by default 30 login POSTs and 10
+# failed logins per minute per IP, which a room also trips. Both are
+# configurable here; 0 removes the per-IP part and keeps the per-account one.
+_ALLAUTH_LOGIN_PER_MINUTE_PER_IP = int(os.getenv("LOGIN_LIMIT_PER_MINUTE_PER_IP", "30"))
+_ALLAUTH_LOGIN_FAILED_PER_MINUTE_PER_IP = int(os.getenv("LOGIN_FAILED_LIMIT_PER_MINUTE_PER_IP", "10"))
+_ALLAUTH_LOGIN_FAILED_RL = "5/5m/key"
+if _ALLAUTH_LOGIN_FAILED_PER_MINUTE_PER_IP > 0:
+    _ALLAUTH_LOGIN_FAILED_RL = f"{_ALLAUTH_LOGIN_FAILED_PER_MINUTE_PER_IP}/m/ip,{_ALLAUTH_LOGIN_FAILED_RL}"
+ACCOUNT_RATE_LIMITS = {
+    "login": f"{_ALLAUTH_LOGIN_PER_MINUTE_PER_IP}/m/ip" if _ALLAUTH_LOGIN_PER_MINUTE_PER_IP > 0 else "",
+    "login_failed": _ALLAUTH_LOGIN_FAILED_RL,
+}
 
 # Database
 # PostgreSQL Configuration

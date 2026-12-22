@@ -8,6 +8,15 @@ from django.conf import settings
 import requests
 
 
+def _limit(name: str, default: int) -> int:
+    """
+    Threshold from settings. The per-IP ones matter at a workshop, where a whole
+    room shares one public IP: see config/settings.py for the knobs and the
+    .env.sample comments for venue values.
+    """
+    return int(getattr(settings, name, default))
+
+
 def get_client_ip(request) -> str:
     xff = (request.META.get("HTTP_X_FORWARDED_FOR") or "").strip()
     if xff:
@@ -52,11 +61,15 @@ def record_failure(
     scope: str = "login",
     failure_window_seconds: int = 15 * 60,
     lock_seconds: int = 15 * 60,
-    max_ip_failures: int = 15,
-    max_identifier_failures: int = 8,
+    max_ip_failures: int | None = None,
+    max_identifier_failures: int | None = None,
 ) -> None:
     ip = get_client_ip(request)
     ident = _safe_identifier(identifier)
+    if max_ip_failures is None:
+        max_ip_failures = _limit("LOGIN_IP_LOCK_FAILURES", 15)
+    if max_identifier_failures is None:
+        max_identifier_failures = _limit("LOGIN_IDENT_LOCK_FAILURES", 8)
 
     ip_fails = _cache_incr(_key("fail_ip", ip, scope), timeout=failure_window_seconds)
     ident_fails = _cache_incr(_key("fail_ident", ident, scope), timeout=failure_window_seconds)
@@ -87,7 +100,11 @@ def should_require_challenge(request, identifier: str = "", scope: str = "login"
     ident_fails = int(cache.get(_key("fail_ident", ident, scope)) or 0)
     burst = int(cache.get(_key("burst", ip, scope)) or 0)
 
-    return ip_fails >= 3 or ident_fails >= 2 or burst >= 10
+    return (
+        ip_fails >= _limit("LOGIN_CHALLENGE_IP_FAILURES", 3)
+        or ident_fails >= _limit("LOGIN_CHALLENGE_IDENT_FAILURES", 2)
+        or burst >= _limit("LOGIN_CHALLENGE_BURST_PER_MINUTE", 10)
+    )
 
 
 def get_or_create_challenge(request, *, rotate: bool = False) -> tuple[str, int]:

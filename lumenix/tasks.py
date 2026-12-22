@@ -15,6 +15,36 @@ logger = logging.getLogger(__name__)
 # Shared with the worker-shutdown handler in config/celery.py.
 PATHOGEN_AUTO_SYNC_LOCK_KEY = "pathogen-auto-sync:lock"
 
+# The lock every admin-started sync takes (lumenix/admin.py). Its stored value
+# is the label of the job holding it; the worker-shutdown handler compares it
+# with ADMIN_SYNC_PATHOGEN_LABEL to know whether the lock belongs to a batch
+# that was running on the worker.
+ADMIN_SYNC_LOCK_KEY = "admin-sync-lock:global"
+ADMIN_SYNC_PATHOGEN_LABEL = "Pathogen dataset sync"
+
+
+def admin_sync_lock_ttl() -> int:
+    """
+    How long an admin sync lock lives without being touched. Hours, not days:
+    a worker killed mid-batch (docker stop, OOM) never reaches its ``finally``,
+    and until the TTL ends every sync button says "already running".
+    """
+    return max(60, int(getattr(settings, "ADMIN_SYNC_LOCK_TIMEOUT_SECONDS", 6 * 60 * 60)))
+
+
+def _spec_for_sync(spec_id):
+    """
+    The spec a queued sync should run, or None when it has been deleted since
+    it was queued. Parked specs (status 0) are included on purpose: the
+    admin's "Sync selected" queues them for this one run and tells the user so.
+    """
+    return PathogenQuerySpec.objects.exclude(status=2).filter(pk=spec_id).first()
+
+
+def _touch_lock(lock_key):
+    if lock_key:
+        cache.touch(lock_key, admin_sync_lock_ttl())
+
 
 @shared_task(bind=True, max_retries=3)
 def sync_vocabulary_task(self, vocab_id: str):
@@ -28,7 +58,10 @@ def sync_vocabulary_task(self, vocab_id: str):
 @shared_task(bind=True, max_retries=3)
 def sync_pathogen_query_spec_task(self, spec_id: int, lock_key: str | None = None):
     try:
-        spec = PathogenQuerySpec.active_objects.get(pk=spec_id)
+        spec = _spec_for_sync(spec_id)
+        if spec is None:
+            logger.warning("Pathogen sync: spec=%s no longer exists, nothing to sync.", spec_id)
+            return {"spec_id": spec_id, "skipped": "deleted"}
         return sync_pathogen_query_spec(spec)
     finally:
         if lock_key:
@@ -115,17 +148,27 @@ def auto_sync_pending_pathogen_specs_task(self, batch_size: int = 10):
 
 @shared_task(bind=True, max_retries=3)
 def sync_pathogen_query_specs_batch_task(self, spec_ids: list[int], lock_key: str | None = None):
+    """
+    One serial run over the specs the admin selected. A spec that fails, or
+    was deleted while the batch waited, is recorded and skipped: the rest of
+    the batch still runs. The lock is touched after every spec so a long batch
+    outlives its TTL without ever leaving a stale lock behind.
+    """
     results = []
     try:
         for spec_id in spec_ids:
-            spec = PathogenQuerySpec.active_objects.get(pk=spec_id)
-            results.append(
-                {
-                    "spec_id": spec_id,
-                    "name": spec.name,
-                    "result": sync_pathogen_query_spec(spec),
-                }
-            )
+            spec = _spec_for_sync(spec_id)
+            if spec is None:
+                logger.warning("Pathogen sync: spec=%s no longer exists, skipping it.", spec_id)
+                results.append({"spec_id": spec_id, "name": "", "skipped": "deleted"})
+                continue
+            try:
+                result = sync_pathogen_query_spec(spec)
+            except Exception as exc:  # noqa: BLE001 - one bad spec must not end the batch
+                logger.exception("Pathogen sync failed for spec=%s (%s)", spec.pk, spec.name)
+                result = {"error": str(exc)}
+            results.append({"spec_id": spec_id, "name": spec.name, "result": result})
+            _touch_lock(lock_key)
         return {
             "queued_specs": len(spec_ids),
             "processed_specs": len(results),

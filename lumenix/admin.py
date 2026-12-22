@@ -8,7 +8,9 @@ from urllib.parse import urlparse
 from django import forms
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
 from django.contrib import admin, messages
+from django.db import transaction
 from django.db.models import Count, JSONField, Max, Min
 from django.http import HttpResponse, HttpResponseNotAllowed
 from django.shortcuts import redirect
@@ -20,10 +22,10 @@ from django.utils.timesince import timesince
 from django_json_widget.widgets import JSONEditorWidget
 
 from .admin_support import (
-    DATE_TERM_RE, NUTS_CODE_RE, STALE_SYNC_DAYS, CountryFilter, CropFilter, EstimatedCountPaginator,
-    HazardFilter, ModelValueFilter, RecordStatusFilter, RegionFilter, Select2FilterAdminMixin,
-    SpecStatusFilter, SpecSyncFilter, TimeSpanFilter, YearFilter, country_labels, coverage_summary,
-    region_labels, spec_record_count, spec_summary, spec_values,
+    DATE_TERM_RE, EXACT_COUNT_BELOW, NUTS_CODE_RE, STALE_SYNC_DAYS, CountryFilter, CropFilter,
+    EstimatedCountPaginator, HazardFilter, ModelValueFilter, RecordStatusFilter, RegionFilter,
+    Select2FilterAdminMixin, SpecStatusFilter, SpecSyncFilter, TimeSpanFilter, YearFilter, country_labels,
+    coverage_summary, planner_row_estimate, region_labels, spec_record_count, spec_summary, spec_values,
 )
 from .forms import EmailOrUsernameAdminAuthenticationForm
 from .models import (Vocabulary, Scheme, Concept, PlantConcept, PathogenConcept, ConceptHistory, DashboardChart,
@@ -34,7 +36,10 @@ from .services.models_sync import sync_models
 from .services.nuts_sync import sync_nuts
 from .services.pathogen_query import sync_pathogen_query_spec
 from .services.vocabulary_sync import sync_vocabulary
-from .tasks import sync_pathogen_query_spec_task, sync_pathogen_query_specs_batch_task
+from .tasks import (
+    ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, admin_sync_lock_ttl, sync_pathogen_query_spec_task,
+    sync_pathogen_query_specs_batch_task,
+)
 
 
 class ApiSyncedReadOnlyAdmin(admin.ModelAdmin):
@@ -60,22 +65,30 @@ def _pathogen_sync_queue_available():
     return bool(getattr(settings, "CELERY_BROKER_URL", "").strip())
 
 
-def _sync_lock_timeout_seconds():
-    return max(60, int(getattr(settings, "ADMIN_SYNC_LOCK_TIMEOUT_SECONDS", 7 * 24 * 60 * 60)))
+def _require_perms(request, *perms):
+    """
+    The custom admin pages are registered through ``admin.site.admin_view``,
+    which only checks that the user is an active staff member. Each page must
+    also hold the model permissions its action needs, or any staff account
+    could start every sync or empty the pathogen table.
+    """
+    if not request.user.has_perms(perms):
+        raise PermissionDenied
 
 
-def _admin_sync_lock_key(name):
-    return "admin-sync-lock:global"
-
-
-def _acquire_admin_sync_lock(request, name, label):
-    key = _admin_sync_lock_key(name)
-    acquired = cache.add(key, label, timeout=_sync_lock_timeout_seconds())
+def _acquire_admin_sync_lock(request, label):
+    """
+    One shared lock for every admin-started sync, so two cannot overlap. The
+    stored value is the label of the job holding it; the worker-shutdown
+    handler in config/celery.py reads it to decide whether the lock belongs to
+    a pathogen batch that was running on the worker.
+    """
+    acquired = cache.add(ADMIN_SYNC_LOCK_KEY, label, timeout=admin_sync_lock_ttl())
     if not acquired:
-        running_label = cache.get(key) or "A sync job"
+        running_label = cache.get(ADMIN_SYNC_LOCK_KEY) or "A sync job"
         messages.warning(request, f"{running_label} is already running or queued. Please wait for it to finish before starting another sync.")
         return None
-    return key
+    return ADMIN_SYNC_LOCK_KEY
 
 
 def _release_admin_sync_lock(key):
@@ -131,6 +144,45 @@ def _queue_pathogen_specs_in_background(spec_ids, lock_key=None):
     if len(spec_ids) == 1:
         return sync_pathogen_query_spec_task.delay(spec_ids[0], lock_key=lock_key)
     return sync_pathogen_query_specs_batch_task.delay(spec_ids, lock_key=lock_key)
+
+
+def _mark_specs_unsynced(record_qs, exclude_pk=None):
+    """
+    Clear ``last_synced_at`` on every spec whose scope overlaps the records in
+    ``record_qs``. Call it *before* deleting those records: the scheduled sync
+    only looks at specs with no ``last_synced_at``, so without this a spec
+    whose rows were deleted keeps reading "Synced" and the gap is never
+    refetched. Returns how many specs were reset.
+    """
+    scopes = (
+        record_qs.order_by()
+        .values("plant", "pathogen", "nuts_code")
+        .annotate(first=Min("observed_on"), last=Max("observed_on"))
+    )
+    reset = 0
+    now = timezone.now()
+    for scope in scopes:
+        specs = PathogenQuerySpec.objects.filter(
+            plant=scope["plant"],
+            pathogen=scope["pathogen"],
+            nuts_code=scope["nuts_code"],
+            start_date__lte=scope["last"],
+            end_date__gte=scope["first"],
+            last_synced_at__isnull=False,
+        )
+        if exclude_pk is not None:
+            specs = specs.exclude(pk=exclude_pk)
+        reset += specs.update(last_synced_at=None, updated_at=now)
+    return reset
+
+
+def _resync_note(reset_specs):
+    if not reset_specs:
+        return ""
+    return (
+        f" {reset_specs} overlapping query spec(s) will be fetched again by the scheduled sync; "
+        f"park them first if the data should stay deleted."
+    )
 
 
 def _parse_iso_date_setting(value, fallback):
@@ -242,9 +294,15 @@ class PathogenQuerySpecAdminForm(forms.ModelForm):
         cleaned_data["name"] = self._build_spec_name(cleaned_data)
         return cleaned_data
 
+    # Changing any of these means the stored rows no longer match the spec.
+    SCOPE_FIELDS = ("plant", "pathogen", "nuts_code", "start_date", "end_date", "time_scale")
+
     def save(self, commit=True):
         instance = super().save(commit=False)
         instance.name = self._build_spec_name(self.cleaned_data)
+        if instance.pk and any(field in self.changed_data for field in self.SCOPE_FIELDS):
+            # The new scope has not been fetched: hand it back to the scheduled sync.
+            instance.last_synced_at = None
         if commit:
             instance.save()
             self.save_m2m()
@@ -357,6 +415,11 @@ class PathogenBulkDeleteForm(forms.Form):
     start_date = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
     end_date = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
     delete_target = forms.ChoiceField(choices=DELETE_TARGET_CHOICES, initial="records")
+    delete_everything = forms.BooleanField(
+        required=False,
+        label="No filters: delete ALL pathogen data in the chosen target",
+        help_text="Only needed when every filter above is left blank.",
+    )
     confirm_delete = forms.BooleanField(required=True, label="I understand this deletion is irreversible")
 
     def __init__(self, *args, **kwargs):
@@ -416,8 +479,11 @@ class PathogenBulkDeleteForm(forms.Form):
                 end_date,
             ]
         )
-        if not filters_present:
-            self.fields["confirm_delete"].help_text = "No filters selected: this will delete all matching pathogen data in the chosen target."
+        if not filters_present and not cleaned_data.get("delete_everything"):
+            self.add_error(
+                "delete_everything",
+                "No filters are set. Add a filter, or tick this box to confirm you want everything deleted.",
+            )
         return cleaned_data
 
 
@@ -833,7 +899,7 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
 
     # ---- actions ---------------------------------------------------------
 
-    @admin.action(description="Sync selected pathogen datasets")
+    @admin.action(description="Sync selected pathogen datasets", permissions=["change"])
     def sync_selected_specs(self, request, queryset):
         if not _pathogen_sync_queue_available():
             self.message_user(
@@ -849,7 +915,7 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
             self.message_user(request, "No pathogen datasets were queued.", level=messages.WARNING)
             return
 
-        lock_key = _acquire_admin_sync_lock(request, "pathogen-datasets", "Pathogen dataset sync")
+        lock_key = _acquire_admin_sync_lock(request, ADMIN_SYNC_PATHOGEN_LABEL)
         if not lock_key:
             return
 
@@ -873,14 +939,14 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
                 level=messages.WARNING,
             )
 
-    @admin.action(description="Activate (include in future syncs)")
+    @admin.action(description="Activate (include in future syncs)", permissions=["change"])
     def activate_selected_specs(self, request, queryset):
         updated = queryset.update(status=1, deleted_at=None)
         self.message_user(
             request, f"Activated {updated} pathogen query spec(s).", level=messages.SUCCESS
         )
 
-    @admin.action(description="Park (skip in future syncs)")
+    @admin.action(description="Park (skip in future syncs)", permissions=["change"])
     def park_selected_specs(self, request, queryset):
         updated = queryset.update(status=0)
         self.message_user(
@@ -928,19 +994,26 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
 
         total_specs = 0
         total_records = 0
+        reset_specs = 0
         for spec in queryset:
-            total_records += PathogenConcentrationRecord.objects.filter(
+            records = PathogenConcentrationRecord.objects.filter(
                 plant=spec.plant,
                 pathogen=spec.pathogen,
                 nuts_code=spec.nuts_code,
                 observed_on__gte=spec.start_date,
                 observed_on__lte=spec.end_date,
-            ).delete()[0]
-            spec.delete()
+            )
+            # One transaction per spec (not per batch, to keep locks short): a
+            # dropped connection must not leave a spec whose records are gone.
+            with transaction.atomic():
+                reset_specs += _mark_specs_unsynced(records, exclude_pk=spec.pk)
+                total_records += records.delete()[0]
+                spec.delete()
             total_specs += 1
         self.message_user(
             request,
-            f"Deleted {total_specs} pathogen query spec(s) and {total_records:,} matching pathogen record(s).",
+            f"Deleted {total_specs} pathogen query spec(s) and {total_records:,} matching pathogen record(s)."
+            + _resync_note(reset_specs),
             level=messages.SUCCESS,
         )
         return None
@@ -1163,9 +1236,13 @@ class PathogenConcentrationRecordAdmin(Select2FilterAdminMixin, admin.ModelAdmin
             return None
 
         if request.POST.get("confirm_delete"):
-            queryset.delete()
+            with transaction.atomic():
+                reset_specs = _mark_specs_unsynced(queryset)
+                queryset.delete()
             self.message_user(
-                request, f"Deleted {count:,} pathogen concentration record(s).", level=messages.SUCCESS
+                request,
+                f"Deleted {count:,} pathogen concentration record(s)." + _resync_note(reset_specs),
+                level=messages.SUCCESS,
             )
             return None
 
@@ -1258,10 +1335,11 @@ admin.site.get_app_list = _custom_get_app_list
 
 
 def _sync_vocab_from_admin(request, vocab_id):
+    _require_perms(request, "lumenix.change_concept")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    lock_key = _acquire_admin_sync_lock(request, f"vocabulary:{vocab_id}", f"{vocab_id} sync")
+    lock_key = _acquire_admin_sync_lock(request, f"{vocab_id} sync")
     if not lock_key:
         return redirect("admin:index")
 
@@ -1289,10 +1367,11 @@ def _sync_pathogens_view(request):
 
 
 def _sync_all_view(request):
+    _require_perms(request, "lumenix.change_concept")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    lock_key = _acquire_admin_sync_lock(request, "vocabulary:all", "Vocabulary sync")
+    lock_key = _acquire_admin_sync_lock(request, "Vocabulary sync")
     if not lock_key:
         return redirect("admin:index")
 
@@ -1316,10 +1395,11 @@ def _sync_all_view(request):
 
 
 def _sync_nuts_level_view(request, level):
+    _require_perms(request, "lumenix.change_nutsregion")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    lock_key = _acquire_admin_sync_lock(request, f"nuts:{level}", f"NUTS L{level} sync")
+    lock_key = _acquire_admin_sync_lock(request, f"NUTS L{level} sync")
     if not lock_key:
         return redirect("admin:index")
 
@@ -1354,10 +1434,11 @@ def _sync_nuts_l3_view(request):
 
 
 def _sync_nuts_all_view(request):
+    _require_perms(request, "lumenix.change_nutsregion")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    lock_key = _acquire_admin_sync_lock(request, "nuts:all", "NUTS all-level sync")
+    lock_key = _acquire_admin_sync_lock(request, "NUTS all-level sync")
     if not lock_key:
         return redirect("admin:index")
 
@@ -1380,10 +1461,11 @@ def _sync_nuts_all_view(request):
 
 
 def _sync_models_view(request):
+    _require_perms(request, "lumenix.change_sciomodel")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    lock_key = _acquire_admin_sync_lock(request, "models", "Models sync")
+    lock_key = _acquire_admin_sync_lock(request, "Models sync")
     if not lock_key:
         return redirect("admin:index")
 
@@ -1403,6 +1485,7 @@ def _sync_models_view(request):
 
 
 def _sync_pathogen_specs_view(request):
+    _require_perms(request, "lumenix.change_pathogenqueryspec")
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
@@ -1416,7 +1499,7 @@ def _sync_pathogen_specs_view(request):
         return redirect("admin:index")
 
     spec_ids = list(specs.values_list("pk", flat=True))
-    lock_key = _acquire_admin_sync_lock(request, "pathogen-datasets", "Pathogen dataset sync")
+    lock_key = _acquire_admin_sync_lock(request, ADMIN_SYNC_PATHOGEN_LABEL)
     if not lock_key:
         return redirect("admin:index")
 
@@ -1436,6 +1519,7 @@ def _sync_pathogen_specs_view(request):
 
 
 def _bulk_generate_pathogen_specs_view(request):
+    _require_perms(request, "lumenix.add_pathogenqueryspec", "lumenix.change_pathogenqueryspec")
     if request.method == "POST":
         form = PathogenBulkGenerateForm(request.POST)
         if form.is_valid():
@@ -1499,7 +1583,7 @@ def _bulk_generate_pathogen_specs_view(request):
 
             queued_count = 0
             if queue_sync and specs_to_queue:
-                lock_key = _acquire_admin_sync_lock(request, "pathogen-datasets", "Pathogen dataset sync")
+                lock_key = _acquire_admin_sync_lock(request, ADMIN_SYNC_PATHOGEN_LABEL)
                 if lock_key:
                     try:
                         _queue_pathogen_specs_in_background(specs_to_queue, lock_key=lock_key)
@@ -1556,54 +1640,69 @@ def _filter_pathogen_specs(*, plant="", pathogen="", nuts_code="", start_date=No
     return queryset
 
 
+def _record_count_preview(queryset):
+    """(count, is_estimate): exact below EXACT_COUNT_BELOW, the planner's figure above."""
+    estimate = planner_row_estimate(queryset)
+    if estimate is None or estimate < EXACT_COUNT_BELOW:
+        return queryset.count(), False
+    return estimate, True
+
+
 def _bulk_delete_pathogen_data_view(request):
-    if request.method == "POST":
-        form = PathogenBulkDeleteForm(request.POST)
-        if form.is_valid():
-            plant = form.cleaned_data.get("plant") or ""
-            pathogen = form.cleaned_data.get("pathogen") or ""
-            nuts_code = (form.cleaned_data.get("nuts_code") or "").strip()
-            start_date = form.cleaned_data.get("start_date")
-            end_date = form.cleaned_data.get("end_date")
-            target = form.cleaned_data["delete_target"]
+    """
+    Two POSTs: the first shows what the filters match (spec count, record
+    count or estimate) and asks for confirmation; the second, carrying
+    ``confirmed=1``, deletes. Nothing is deleted on a single request.
+    """
+    _require_perms(request, "lumenix.delete_pathogenconcentrationrecord", "lumenix.delete_pathogenqueryspec")
 
-            deleted_records = deleted_specs = 0
-            if target in {"records", "both"}:
-                record_qs = _filter_pathogen_records(
-                    plant=plant,
-                    pathogen=pathogen,
-                    nuts_code=nuts_code,
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-                deleted_records = record_qs.count()
-                record_qs.delete()
+    form = PathogenBulkDeleteForm(request.POST) if request.method == "POST" else PathogenBulkDeleteForm()
+    preview = None
+    if request.method == "POST" and form.is_valid():
+        scope = {
+            "plant": form.cleaned_data.get("plant") or "",
+            "pathogen": form.cleaned_data.get("pathogen") or "",
+            "nuts_code": (form.cleaned_data.get("nuts_code") or "").strip(),
+            "start_date": form.cleaned_data.get("start_date"),
+            "end_date": form.cleaned_data.get("end_date"),
+        }
+        target = form.cleaned_data["delete_target"]
+        record_qs = _filter_pathogen_records(**scope) if target in {"records", "both"} else None
+        spec_qs = _filter_pathogen_specs(**scope) if target in {"specs", "both"} else None
 
-            if target in {"specs", "both"}:
-                spec_qs = _filter_pathogen_specs(
-                    plant=plant,
-                    pathogen=pathogen,
-                    nuts_code=nuts_code,
-                    start_date=start_date,
-                    end_date=end_date,
-                )
-                deleted_specs = spec_qs.count()
-                spec_qs.delete()
-
+        if request.POST.get("confirmed") != "1":
+            records = _record_count_preview(record_qs) if record_qs is not None else None
+            preview = {
+                "record_count": records[0] if records else None,
+                "record_estimate": records[1] if records else False,
+                "spec_count": spec_qs.count() if spec_qs is not None else None,
+                "target": dict(PathogenBulkDeleteForm.DELETE_TARGET_CHOICES)[target],
+                "fields": [
+                    (key, value) for key, value in request.POST.items()
+                    if key not in ("csrfmiddlewaretoken", "confirmed")
+                ],
+            }
+        else:
+            deleted_records = deleted_specs = reset_specs = 0
+            with transaction.atomic():
+                if record_qs is not None:
+                    reset_specs = _mark_specs_unsynced(record_qs)
+                    deleted_records = record_qs.delete()[0]
+                if spec_qs is not None:
+                    deleted_specs = spec_qs.delete()[0]
             messages.success(
                 request,
-                f"Deleted pathogen data: specs={deleted_specs}, records={deleted_records}.",
+                f"Deleted pathogen data: specs={deleted_specs}, records={deleted_records}." + _resync_note(reset_specs),
             )
             return redirect("admin:index")
-    else:
-        form = PathogenBulkDeleteForm()
 
     context = {
         **admin.site.each_context(request),
         "title": "Delete pathogen specs and records",
         "opts": PathogenConcentrationRecord._meta,
         "form": form,
-        "subtitle": "Delete pathogen records, pathogen query specs, or both for a selected date range, plant, pathogen, and location. Leave filters blank to delete all.",
+        "preview": preview,
+        "subtitle": "Delete pathogen records, pathogen query specs, or both for a selected date range, plant, pathogen, and location. You will see what matches before anything is deleted.",
     }
     return TemplateResponse(request, "admin/pathogen_bulk_delete.html", context)
 

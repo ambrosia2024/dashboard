@@ -843,3 +843,322 @@ class OutcomePageWithoutProvenanceTests(TestCase):
         resp = self.client.get(reverse("assessment-outcome", args=[self.empty.id]))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "No data is available for these inputs.")
+
+
+# ---------------------------------------------------------------------------
+# Audit fixes, December 2026: admin permissions, sync locks, sync state.
+# ---------------------------------------------------------------------------
+
+from unittest.mock import patch as _patch
+
+from django.contrib import admin
+from django.contrib.auth.models import Permission
+from django.test import RequestFactory
+from django.utils import timezone
+
+LOCMEM_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "audit-tests"}}
+
+
+def _staff_user(username, *perm_codenames):
+    """An active staff member with complete names (the profile middleware
+    redirects anyone else) and exactly the given lumenix permissions."""
+    user = get_user_model().objects.create_user(
+        username, password="x", first_name="Staff", last_name="Member", is_staff=True,
+    )
+    if perm_codenames:
+        user.user_permissions.set(
+            Permission.objects.filter(content_type__app_label="lumenix", codename__in=perm_codenames)
+        )
+    return user
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class AdminCustomPagePermissionTests(TestCase):
+    """
+    The custom admin pages sit behind admin_view, which only checks "is staff".
+    Each must also require the model permissions its action needs.
+    """
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def test_staff_without_permissions_is_refused_everywhere(self):
+        self.client.force_login(_staff_user("nobody"))
+        refused = [
+            ("get", reverse("admin:pathogen-bulk-delete")),
+            ("post", reverse("admin:pathogen-bulk-delete")),
+            ("get", reverse("admin:pathogen-bulk-generate")),
+            ("post", reverse("admin:sync-pathogen")),
+            ("post", reverse("admin:sync-vocabulary-plants")),
+            ("post", reverse("admin:sync-nuts-2")),
+            ("post", reverse("admin:sync-models")),
+        ]
+        for method, url in refused:
+            with self.subTest(url=url, method=method):
+                response = getattr(self.client, method)(url)
+                self.assertEqual(response.status_code, 403)
+
+    def test_staff_with_delete_permissions_reaches_the_bulk_delete_page(self):
+        self.client.force_login(_staff_user(
+            "deleter", "delete_pathogenconcentrationrecord", "delete_pathogenqueryspec",
+        ))
+        response = self.client.get(reverse("admin:pathogen-bulk-delete"))
+        self.assertEqual(response.status_code, 200)
+
+    def test_sync_actions_need_change_permission(self):
+        from lumenix.admin import PathogenQuerySpecAdmin
+        from lumenix.models import PathogenQuerySpec
+
+        model_admin = PathogenQuerySpecAdmin(PathogenQuerySpec, admin.site)
+        request = RequestFactory().get("/")
+        request.user = _staff_user("viewer", "view_pathogenqueryspec")
+        self.assertEqual(
+            set(model_admin.get_actions(request)) & {"sync_selected_specs", "activate_selected_specs", "park_selected_specs"},
+            set(),
+        )
+        request.user = _staff_user("changer", "view_pathogenqueryspec", "change_pathogenqueryspec")
+        self.assertTrue({"sync_selected_specs", "activate_selected_specs", "park_selected_specs"} <= set(model_admin.get_actions(request)))
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class BulkDeleteConfirmationTests(TestCase):
+    """Nothing is deleted on the first POST; blank filters need an explicit box."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from lumenix.models import NutsRegion, PathogenConcentrationRecord, PathogenQuerySpec
+
+        cache.clear()
+        self.client.force_login(_staff_user(
+            "deleter", "delete_pathogenconcentrationrecord", "delete_pathogenqueryspec",
+        ))
+        # The form only accepts region codes that exist in the synced NUTS table.
+        NutsRegion.objects.create(iri="http://data.europa.eu/nuts/code/ZZ99", notation="ZZ99", level=2, pref_label="Testland")
+        self.spec = PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 12, 31),
+            last_synced_at=timezone.now(),
+        )
+        PathogenConcentrationRecord.objects.create(
+            plant="lettuce", pathogen="salmonella", nuts_code="ZZ99", observed_on=date(2000, 6, 1),
+        )
+        self.url = reverse("admin:pathogen-bulk-delete")
+        self.filters = {"plant": "", "pathogen": "", "nuts_code": "ZZ99", "start_date": "", "end_date": "",
+                        "delete_target": "records", "confirm_delete": "on"}
+
+    def _count(self):
+        from lumenix.models import PathogenConcentrationRecord
+        return PathogenConcentrationRecord.objects.count()
+
+    def test_first_post_only_previews(self):
+        response = self.client.post(self.url, self.filters)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Yes, delete")
+        self.assertContains(response, 'name="confirmed" value="1"')
+        self.assertEqual(self._count(), 1)
+
+    def test_confirmed_post_deletes_and_marks_the_spec_for_resync(self):
+        response = self.client.post(self.url, {**self.filters, "confirmed": "1"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self._count(), 0)
+        self.spec.refresh_from_db()
+        self.assertIsNone(self.spec.last_synced_at)
+
+    def test_blank_filters_need_the_delete_everything_box(self):
+        blank = {**self.filters, "nuts_code": ""}
+        response = self.client.post(self.url, {**blank, "confirmed": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No filters are set")
+        self.assertEqual(self._count(), 1)
+
+        response = self.client.post(self.url, {**blank, "delete_everything": "on", "confirmed": "1"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self._count(), 0)
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class SyncBatchTaskTests(TestCase):
+    """A deleted or failing spec is skipped; the rest of the batch still runs."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from lumenix.models import PathogenQuerySpec
+
+        cache.clear()
+        common = dict(plant="lettuce", pathogen="salmonella", start_date=date(2000, 1, 1), end_date=date(2000, 1, 31))
+        self.active = PathogenQuerySpec.objects.create(name="a", nuts_code="ZZ01", **common)
+        self.parked = PathogenQuerySpec.objects.create(name="p", nuts_code="ZZ02", status=0, **common)
+        self.deleted = PathogenQuerySpec.objects.create(name="d", nuts_code="ZZ03", status=2, **common)
+
+    def test_batch_skips_missing_specs_and_keeps_going(self):
+        from django.core.cache import cache
+        from lumenix.tasks import sync_pathogen_query_specs_batch_task
+
+        cache.set("lock", "Pathogen dataset sync", 60)
+        calls = []
+
+        def fake_sync(spec):
+            calls.append(spec.pk)
+            if spec.pk == self.parked.pk:
+                raise RuntimeError("upstream exploded")
+            return {"successful_chunks": 1}
+
+        with _patch("lumenix.tasks.sync_pathogen_query_spec", side_effect=fake_sync):
+            result = sync_pathogen_query_specs_batch_task(
+                [self.deleted.pk, 999999, self.parked.pk, self.active.pk], lock_key="lock"
+            )
+
+        # The parked spec is synced once (as the admin promises); deleted and
+        # unknown ids are skipped; the failure does not stop the active spec.
+        self.assertEqual(calls, [self.parked.pk, self.active.pk])
+        self.assertEqual(result["processed_specs"], 4)
+        self.assertEqual([r.get("skipped") for r in result["results"][:2]], ["deleted", "deleted"])
+        self.assertIn("error", result["results"][2]["result"])
+        self.assertEqual(result["results"][3]["result"], {"successful_chunks": 1})
+        self.assertIsNone(cache.get("lock"))
+
+    def test_single_task_tolerates_a_deleted_spec(self):
+        from django.core.cache import cache
+        from lumenix.tasks import sync_pathogen_query_spec_task
+
+        cache.set("lock", "x", 60)
+        with _patch("lumenix.tasks.sync_pathogen_query_spec") as sync:
+            result = sync_pathogen_query_spec_task(self.deleted.pk, lock_key="lock")
+        sync.assert_not_called()
+        self.assertEqual(result["skipped"], "deleted")
+        self.assertIsNone(cache.get("lock"))
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class WorkerShutdownLockTests(SimpleTestCase):
+    """Stopping the worker releases a pathogen batch's lock, and only that one."""
+
+    def test_releases_the_pathogen_batch_lock(self):
+        from django.core.cache import cache
+        from config.celery import release_pathogen_sync_lock
+        from lumenix.tasks import ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, PATHOGEN_AUTO_SYNC_LOCK_KEY
+
+        cache.clear()
+        cache.set(PATHOGEN_AUTO_SYNC_LOCK_KEY, "running", 600)
+        cache.set(ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, 600)
+        release_pathogen_sync_lock()
+        self.assertIsNone(cache.get(PATHOGEN_AUTO_SYNC_LOCK_KEY))
+        self.assertIsNone(cache.get(ADMIN_SYNC_LOCK_KEY))
+
+    def test_leaves_a_web_process_sync_lock_alone(self):
+        from django.core.cache import cache
+        from config.celery import release_pathogen_sync_lock
+        from lumenix.tasks import ADMIN_SYNC_LOCK_KEY
+
+        cache.clear()
+        cache.set(ADMIN_SYNC_LOCK_KEY, "Vocabulary sync", 600)
+        release_pathogen_sync_lock()
+        self.assertEqual(cache.get(ADMIN_SYNC_LOCK_KEY), "Vocabulary sync")
+
+
+class SpecSyncStateTests(TestCase):
+    """A spec whose scope or records change is no longer "Synced"."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import Concept, NutsRegion, PathogenQuerySpec, Vocabulary
+
+        plants = Vocabulary.objects.create(id="plants")
+        pathogens = Vocabulary.objects.create(id="pathogens")
+        Concept.objects.create(
+            vocabulary=plants, uri="https://example.org/vocab#concept/plant/lettuce",
+            pref_label={"en": "Lettuce"}, ambrosia_supported=True,
+        )
+        Concept.objects.create(
+            vocabulary=pathogens, uri="https://example.org/vocab#concept/pathogen/salmonella",
+            pref_label={"en": "Salmonella"}, ambrosia_supported=True,
+        )
+        NutsRegion.objects.create(iri="http://data.europa.eu/nuts/code/ZZ99", notation="ZZ99", level=2, pref_label="Testland")
+        cls.spec = PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 12, 31),
+            last_synced_at=timezone.now(),
+        )
+
+    def _admin_form(self, **changes):
+        """The form exactly as the change page builds it: read-only fields excluded."""
+        from lumenix.admin import PathogenQuerySpecAdmin
+        from lumenix.models import PathogenQuerySpec
+
+        request = RequestFactory().get("/")
+        request.user = _staff_user(f"editor-{len(changes)}", "change_pathogenqueryspec")
+        form_class = PathogenQuerySpecAdmin(PathogenQuerySpec, admin.site).get_form(request, self.spec, change=True)
+        data = {
+            "status": "1", "plant": "lettuce", "pathogen": "salmonella", "nuts_code": "ZZ99",
+            "start_date": "2000-01-01", "end_date": "2000-12-31", "time_scale": "daily",
+        }
+        data.update(changes)
+        return form_class(data, instance=self.spec)
+
+    def test_changing_the_range_resets_the_sync_state(self):
+        form = self._admin_form(end_date="2005-12-31")
+        self.assertTrue(form.is_valid(), form.errors)
+        spec = form.save()
+        self.assertIsNone(spec.last_synced_at)
+
+    def test_changing_only_the_status_keeps_it(self):
+        form = self._admin_form(status="0")
+        self.assertTrue(form.is_valid(), form.errors)
+        spec = form.save()
+        self.assertIsNotNone(spec.last_synced_at)
+
+    def test_deleting_records_resets_overlapping_specs_only(self):
+        from lumenix.admin import _mark_specs_unsynced
+        from lumenix.models import PathogenConcentrationRecord, PathogenQuerySpec
+
+        other = PathogenQuerySpec.objects.create(
+            name="later", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(2010, 1, 1), end_date=date(2010, 12, 31), last_synced_at=timezone.now(),
+        )
+        PathogenConcentrationRecord.objects.create(
+            plant="lettuce", pathogen="salmonella", nuts_code="ZZ99", observed_on=date(2000, 6, 1),
+        )
+        reset = _mark_specs_unsynced(PathogenConcentrationRecord.objects.all())
+        self.assertEqual(reset, 1)
+        self.spec.refresh_from_db()
+        other.refresh_from_db()
+        self.assertIsNone(self.spec.last_synced_at)
+        self.assertIsNotNone(other.last_synced_at)
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class LoginThresholdSettingsTests(SimpleTestCase):
+    """The per-IP login limits read their thresholds from settings."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.request = RequestFactory().post("/accounts/login/", REMOTE_ADDR="203.0.113.7")
+
+    def test_challenge_burst_is_configurable(self):
+        from lumenix.security import register_attempt, should_require_challenge
+
+        for _ in range(3):
+            register_attempt(self.request)
+        self.assertFalse(should_require_challenge(self.request))          # default is 10
+        with override_settings(LOGIN_CHALLENGE_BURST_PER_MINUTE=3):
+            self.assertTrue(should_require_challenge(self.request))
+
+    def test_ip_lock_threshold_is_configurable(self):
+        from lumenix.security import is_locked, record_failure
+
+        with override_settings(LOGIN_IP_LOCK_FAILURES=2):
+            record_failure(self.request)
+            self.assertFalse(is_locked(self.request))
+            record_failure(self.request)
+            self.assertTrue(is_locked(self.request))
+
+
+class AllauthRateLimitSettingsTests(SimpleTestCase):
+    def test_per_ip_parts_follow_the_env_knobs(self):
+        from django.conf import settings as dj_settings
+
+        limits = dj_settings.ACCOUNT_RATE_LIMITS
+        self.assertTrue(limits["login_failed"].endswith("5/5m/key"))
+        self.assertIn("login", limits)
