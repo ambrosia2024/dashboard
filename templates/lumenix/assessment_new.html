@@ -294,7 +294,7 @@
     }
 
     // ---- location search (Nominatim, as elsewhere in the app) ----------
-    var searchTimer = null;
+    var searchTimer = null, searchSeq = 0;
     function concise(it) {
         var a = it.address || {};
         var place = a.city || a.town || a.village || a.municipality || a.county || a.suburb || "";
@@ -324,16 +324,23 @@
         if (q.length < 3) { results.hidden = true; return; }
         var coords = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
         if (coords) { resolveNuts(coords[1], coords[2]); results.hidden = true; return; }
+        var seq = ++searchSeq;
         fetch("https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } })
-            .then(function (r) { return r.ok ? r.json() : []; })
-            .then(function (d) { showResults(Array.isArray(d) ? d : []); })
-            .catch(function () { showResults([]); });
+            .then(function (r) { if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
+            .then(function (d) { if (seq !== searchSeq) return; showResults(Array.isArray(d) ? d : []); })
+            .catch(function () {
+                if (seq !== searchSeq) return;
+                showResults([]);
+                // Nominatim allows about one request a second per IP, and a
+                // workshop room shares one; a silent empty list left people stuck.
+                setResolved("error", "Location search is busy or unavailable right now. Try again in a moment, or type coordinates like 50.85, 5.69.");
+            });
     }
     loc.addEventListener("input", function () {
         nutsEl.value = ""; nutsNameEl.value = "";
         setResolved("pending", "Pick a result to resolve the region.");
         updateSummary();
-        clearTimeout(searchTimer); searchTimer = setTimeout(search, 350);
+        clearTimeout(searchTimer); searchTimer = setTimeout(search, 600);  // fewer requests while typing; Enter searches at once
     });
     loc.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); clearTimeout(searchTimer); search(); } });
     document.addEventListener("click", function (e) { if (!results.contains(e.target) && e.target !== loc) results.hidden = true; });

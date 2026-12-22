@@ -1392,3 +1392,306 @@ class HistoryPageTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.post(reverse("assessment-delete", args=[self.earlier.id]))
         self.assertEqual(response["Location"], reverse("history"))
+
+
+# ---------------------------------------------------------------------------
+# Second audit, December 2026: cold floor, NaN temperatures, admin deletes,
+# sync parking, legacy routes.
+# ---------------------------------------------------------------------------
+
+U_SHAPED = [[-20.0, 48.0], [-10.0, 50.0], [-2.0, 22.0], [0.0, 7.0], [3.0, 0.5], [5.0, 0.0], [6.0, 0.1],
+            [10.0, 7.6], [15.0, 40.0], [20.0, 60.0], [25.0, 75.0], [30.0, 80.0]]
+RISING = [[0.0, 0.0], [5.0, 0.0], [10.0, 7.0], [20.0, 60.0], [30.0, 80.0]]
+
+
+class ColdFloorTests(SimpleTestCase):
+    """The index is zero below the point where the sampled curve bottoms out on the cold side."""
+
+    def test_u_shaped_curve_has_a_floor_at_its_cold_minimum(self):
+        from lumenix.services.growth_potential import cold_floor
+        self.assertEqual(cold_floor(U_SHAPED), 5.0)
+
+    def test_rising_curve_has_no_floor(self):
+        from lumenix.services.growth_potential import cold_floor
+        # The warmest zero is at 5 °C, below which everything is already zero: same effect either way.
+        self.assertEqual(cold_floor(RISING), 5.0)
+        self.assertIsNone(cold_floor([[1.0, 0.0], [2.0, 1.0], [3.0, 2.0]]))
+        self.assertIsNone(cold_floor([]))
+
+    def test_grid_is_zero_below_the_floor(self):
+        from lumenix.services.growth_potential import _densify
+        grid = dict(_densify(U_SHAPED, 5.0))
+        self.assertEqual(grid[-10.0], 0.0)
+        self.assertEqual(grid[4.99], 0.0)
+        self.assertGreater(grid[20.0], 50.0)
+
+
+class BackfillFloorTests(TestCase):
+    """Re-running the backfill sets stored values below the floor to 0."""
+
+    def test_rows_below_the_floor_become_zero(self):
+        from lumenix.models import GrowthPotentialLookup, PathogenConcentrationRecord, PathogenQuerySpec
+        from lumenix.services.growth_potential import backfill, cold_floor
+
+        GrowthPotentialLookup.objects.create(
+            plant="lettuce", pathogen="listeria", y0=4.0, horizon_hours=72, t_eval_hours=48,
+            samples=U_SHAPED, t_min=-20.0, t_max=30.0, t_floor=cold_floor(U_SHAPED), sample_count=len(U_SHAPED),
+        )
+        PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="listeria", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 12, 31),
+        )
+        common = dict(plant="lettuce", pathogen="listeria", nuts_code="ZZ99")
+        frozen = PathogenConcentrationRecord.objects.create(observed_on=date(2000, 1, 1), temperature_c=-10.0, growth_potential_auc=50.0, **common)
+        cold = PathogenConcentrationRecord.objects.create(observed_on=date(2000, 1, 2), temperature_c=3.0, **common)
+        warm = PathogenConcentrationRecord.objects.create(observed_on=date(2000, 7, 1), temperature_c=20.0, **common)
+        nan = PathogenConcentrationRecord.objects.create(observed_on=date(2000, 8, 1), temperature_c=float("nan"), **common)
+
+        totals = backfill("lettuce", "listeria")
+
+        self.assertEqual(totals["floor"], 5.0)
+        self.assertEqual(totals["updated"], 2)       # the two NULL rows filled from the grid (3 °C lands on 0 there)
+        self.assertEqual(totals["refloored"], 1)     # the stored 50 at -10 °C
+        self.assertEqual(totals["nan_cleared"], 1)
+        self.assertEqual(totals["missing_temperature"], 1)
+        for row in (frozen, cold, warm, nan):
+            row.refresh_from_db()
+        self.assertEqual(frozen.growth_potential_auc, 0.0)   # was 50 from the artefact
+        self.assertEqual(cold.growth_potential_auc, 0.0)
+        self.assertAlmostEqual(warm.growth_potential_auc, 60.0, places=2)
+        self.assertIsNone(nan.temperature_c)
+        self.assertIsNone(nan.growth_potential_auc)
+
+
+class IngestFloorAndNaNTests(TestCase):
+    """At ingest, NaN temperatures become NULL and days below the floor get a zero index."""
+
+    def test_sync_applies_floor_and_drops_nan(self):
+        from lumenix.models import PathogenConcentrationRecord, PathogenQuerySpec
+        from lumenix.services import pathogen_query
+
+        spec = PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="listeria", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 1, 3),
+        )
+        curve = [[0, 4.0], [24, 5.0], [48, 6.0], [72, 6.5]]
+        payload = {
+            "request": {"plant": "lettuce", "pathogen": "listeria", "nutsCode": "ZZ99"},
+            "provenance": {},
+            "results": [
+                {"time": "2000-01-01", "outcome": curve, "variable": float("nan")},
+                {"time": "2000-01-02", "outcome": curve, "variable": -12.0},
+                {"time": "2000-01-03", "outcome": curve, "variable": 18.0},
+            ],
+        }
+        with _patch.object(pathogen_query, "fetch_pathogen_concentration", return_value=payload), \
+                _patch.object(pathogen_query, "_t_eval_hours", return_value=48.0), \
+                _patch.object(pathogen_query, "_t_floor", return_value=5.0), \
+                _patch.object(pathogen_query.time, "sleep"):
+            pathogen_query.sync_pathogen_query_spec(spec)
+
+        rows = {r.observed_on.day: r for r in PathogenConcentrationRecord.objects.filter(nuts_code="ZZ99")}
+        self.assertIsNone(rows[1].temperature_c)
+        self.assertIsNone(rows[1].growth_potential_auc)
+        self.assertEqual(rows[2].growth_potential_auc, 0.0)
+        self.assertAlmostEqual(rows[3].growth_potential_auc, 24.0, places=2)  # left sum: (5-4)*24 within 48 h
+
+
+class SpecFormRulesTests(TestCase):
+    """Bulk generate refuses a typed region with the scope left at 'all'; both forms refuse dates outside the data."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import Concept, NutsRegion, Vocabulary
+
+        plants = Vocabulary.objects.create(id="plants")
+        pathogens = Vocabulary.objects.create(id="pathogens")
+        Concept.objects.create(vocabulary=plants, uri="https://example.org/vocab#concept/plant/lettuce", pref_label={"en": "Lettuce"}, ambrosia_supported=True)
+        Concept.objects.create(vocabulary=pathogens, uri="https://example.org/vocab#concept/pathogen/salmonella", pref_label={"en": "Salmonella"}, ambrosia_supported=True)
+        NutsRegion.objects.create(iri="http://data.europa.eu/nuts/code/ZZ99", notation="ZZ99", level=2, pref_label="Testland")
+
+    def test_bulk_generate_scope_guard(self):
+        from lumenix.admin import PathogenBulkGenerateForm
+
+        data = {"plant": "lettuce", "pathogen": "salmonella", "nuts_scope": "all_nuts2", "nuts_code": "ZZ99",
+                "start_date": "2000-01-01", "end_date": "2000-12-31"}
+        form = PathogenBulkGenerateForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn("nuts_scope", form.errors)
+        self.assertTrue(PathogenBulkGenerateForm({**data, "nuts_scope": "single_nuts2"}).is_valid())
+
+    def test_single_spec_form_enforces_the_data_period(self):
+        from lumenix.admin import PathogenQuerySpecAdminForm
+
+        data = {"status": "1", "plant": "lettuce", "pathogen": "salmonella", "nuts_code": "ZZ99",
+                "start_date": "1900-01-01", "end_date": "2000-12-31", "time_scale": "daily"}
+        form = PathogenQuerySpecAdminForm(data)
+        self.assertFalse(form.is_valid())
+        self.assertIn("start_date", form.errors)
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class DeleteScopeTests(TestCase):
+    """Dates delete only specs that lie inside them; big deletes go to the background."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from lumenix.models import NutsRegion, PathogenConcentrationRecord, PathogenQuerySpec
+
+        cache.clear()
+        NutsRegion.objects.create(iri="http://data.europa.eu/nuts/code/ZZ99", notation="ZZ99", level=2, pref_label="Testland")
+        self.long_spec = PathogenQuerySpec.objects.create(
+            name="long", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(1971, 1, 1), end_date=date(2095, 12, 31), last_synced_at=timezone.now(),
+        )
+        self.year_spec = PathogenQuerySpec.objects.create(
+            name="year", plant="lettuce", pathogen="salmonella", nuts_code="ZZ98",
+            start_date=date(2003, 1, 1), end_date=date(2003, 12, 31), last_synced_at=timezone.now(),
+        )
+        for day in (date(2002, 6, 1), date(2003, 6, 1), date(2004, 6, 1)):
+            PathogenConcentrationRecord.objects.create(plant="lettuce", pathogen="salmonella", nuts_code="ZZ99", observed_on=day)
+
+    def test_a_year_range_keeps_the_overlapping_long_spec(self):
+        from lumenix.models import PathogenConcentrationRecord, PathogenQuerySpec
+        from lumenix.services.pathogen_delete import delete_scope, filter_specs
+
+        scope = {"plant": "", "pathogen": "", "nuts_code": "", "start_date": "2003-01-01", "end_date": "2003-12-31"}
+        self.assertEqual(set(filter_specs(**scope, within=False)), {self.long_spec, self.year_spec})
+        self.assertEqual(set(filter_specs(**scope, within=True)), {self.year_spec})
+
+        totals = delete_scope(scope, "both")
+        self.assertEqual((totals["records"], totals["specs"]), (1, 1))
+        self.assertTrue(PathogenQuerySpec.objects.filter(pk=self.long_spec.pk).exists())
+        self.assertFalse(PathogenQuerySpec.objects.filter(pk=self.year_spec.pk).exists())
+        self.assertEqual(PathogenConcentrationRecord.objects.count(), 2)
+        self.long_spec.refresh_from_db()
+        self.assertIsNone(self.long_spec.last_synced_at)  # its 2003 rows went: refetch
+
+    @override_settings(CELERY_BROKER_URL="redis://example/0")
+    def test_bulk_page_hands_a_big_delete_to_the_background(self):
+        self.client.force_login(_staff_user("deleter", "delete_pathogenconcentrationrecord", "delete_pathogenqueryspec"))
+        data = {"plant": "", "pathogen": "", "nuts_code": "ZZ99", "start_date": "", "end_date": "",
+                "delete_target": "records", "confirm_delete": "on", "confirmed": "1"}
+        with _patch("lumenix.admin._record_count_preview", return_value=(300_000, True)), \
+                _patch("lumenix.admin.delete_pathogen_scope_task") as task:
+            response = self.client.post(reverse("admin:pathogen-bulk-delete"), data)
+        self.assertEqual(response.status_code, 302)
+        task.delay.assert_called_once()
+        scope, target = task.delay.call_args.args
+        self.assertEqual((scope["nuts_code"], target), ("ZZ99", "records"))
+        from lumenix.models import PathogenConcentrationRecord
+        self.assertEqual(PathogenConcentrationRecord.objects.count(), 3)  # nothing deleted inline
+
+    @override_settings(CELERY_BROKER_URL="redis://example/0")
+    def test_spec_action_hands_a_big_delete_to_the_background(self):
+        from lumenix.models import PathogenQuerySpec
+
+        self.client.force_login(_staff_user("spec-deleter", "view_pathogenqueryspec", "delete_pathogenqueryspec"))
+        data = {"action": "delete_selected_specs_and_records", "_selected_action": [str(self.long_spec.pk)],
+                "confirm_delete": "1", "index": "0"}
+        with _patch("lumenix.admin.spec_record_count", return_value=(300_000, True)), \
+                _patch("lumenix.admin.delete_specs_with_records_task") as task:
+            response = self.client.post(reverse("admin:lumenix_pathogenqueryspec_changelist"), data)
+        self.assertEqual(response.status_code, 302)
+        task.delay.assert_called_once_with([self.long_spec.pk])
+        self.assertTrue(PathogenQuerySpec.objects.filter(pk=self.long_spec.pk).exists())
+
+
+class AmbraFailureNotStoredTests(TestCase):
+    """An outage notice is streamed to the user but not kept as an answer."""
+
+    def test_failure_text_is_not_saved(self):
+        from django.http import StreamingHttpResponse
+        from lumenix.models import AmbraMessage, AssessmentRun, UserProfile
+        from lumenix.views.chart_ai import UPSTREAM_DOWN
+
+        user = get_user_model().objects.create_user("asker", password="x", first_name="A", last_name="S")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+        run = AssessmentRun.objects.create(user=user, name="t", start_date=date(2000, 1, 1), end_date=date(2010, 12, 31), snapshot={})
+        self.client.force_login(user)
+        fake = StreamingHttpResponse(iter([UPSTREAM_DOWN]), content_type="text/plain")
+        with _patch("lumenix.views.ambra.chart_qa_stream", return_value=fake):
+            response = self.client.post(
+                reverse("assessment-ambra-ask", args=[run.id]), data='{"question": "why?"}', content_type="application/json",
+            )
+            body = b"".join(response.streaming_content).decode()
+        self.assertEqual(body, UPSTREAM_DOWN)
+        roles = list(AmbraMessage.objects.filter(run=run).values_list("role", flat=True))
+        self.assertEqual(roles, [AmbraMessage.Role.USER])
+
+
+class ZeroMeanVariabilityTests(TestCase):
+    def test_outcome_page_does_not_print_none_percent(self):
+        from lumenix.models import AssessmentRun, UserProfile
+
+        user = get_user_model().objects.create_user("flat", password="x", first_name="F", last_name="L")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+        run = AssessmentRun.objects.create(
+            user=user, name="winter", nuts2_code="ZZ99", start_date=date(2000, 12, 1), end_date=date(2001, 2, 28),
+            snapshot={"schema": 2, "series": [], "stats": {"days": 90, "mean": 0.0},
+                      "variability": {"stddev": 0.0, "cv_pct": None, "min": 0.0, "max": 0.0, "years": 2}},
+        )
+        self.client.force_login(user)
+        response = self.client.get(reverse("assessment-outcome", args=[run.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "None%")
+        self.assertContains(response, "did not move in this period")
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class AutoSyncParkingTests(TestCase):
+    """The scheduled sync parks a spec that cannot be synced, and skips stored chunks."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from lumenix.models import PathogenQuerySpec
+
+        cache.clear()
+        self.spec = PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 1, 7),
+        )
+
+    def test_missing_model_deactivates_the_spec(self):
+        from lumenix.tasks import auto_sync_pending_pathogen_specs_task
+
+        with _patch("lumenix.tasks.sync_pathogen_query_spec", return_value={"model_missing": True, "successful_chunks": 0}):
+            result = auto_sync_pending_pathogen_specs_task()
+        self.spec.refresh_from_db()
+        self.assertEqual(self.spec.status, 0)
+        self.assertEqual(result["deactivated"], 1)
+
+    @override_settings(PATHOGEN_AUTO_SYNC_MAX_FAILED_RUNS=2)
+    def test_repeated_empty_runs_park_the_spec(self):
+        from lumenix.tasks import auto_sync_pending_pathogen_specs_task
+
+        empty = {"model_missing": False, "successful_chunks": 0, "failed_ranges": [{}]}
+        with _patch("lumenix.tasks.sync_pathogen_query_spec", return_value=empty):
+            first = auto_sync_pending_pathogen_specs_task()
+            self.spec.refresh_from_db()
+            self.assertEqual((self.spec.status, first["exhausted"]), (1, 0))
+            second = auto_sync_pending_pathogen_specs_task()
+        self.spec.refresh_from_db()
+        self.assertEqual((self.spec.status, second["exhausted"]), (0, 1))
+
+    def test_a_chunk_already_stored_is_not_fetched_again(self):
+        from lumenix.models import PathogenConcentrationRecord
+        from lumenix.services import pathogen_query
+
+        for day in range(1, 8):
+            PathogenConcentrationRecord.objects.create(plant="lettuce", pathogen="salmonella", nuts_code="ZZ99", observed_on=date(2000, 1, day))
+        with _patch.object(pathogen_query, "fetch_pathogen_concentration") as fetch, \
+                _patch.object(pathogen_query, "DEFAULT_CHUNK_DAYS", 7), _patch.object(pathogen_query, "REFETCH_COMPLETE_CHUNKS", False):
+            result = pathogen_query.sync_pathogen_query_spec(self.spec)
+        fetch.assert_not_called()
+        self.assertEqual((result["skipped_chunks"], result["successful_chunks"]), (1, 1))
+        self.spec.refresh_from_db()
+        self.assertIsNotNone(self.spec.last_synced_at)
+
+
+class LegacyRoutesGoneTests(SimpleTestCase):
+    def test_toxin_and_pathogen_routes_are_removed(self):
+        from django.urls import NoReverseMatch
+        for name in ("risk-charts-toxin", "risk-charts-pathogen"):
+            with self.assertRaises(NoReverseMatch):
+                reverse(name)

@@ -15,6 +15,8 @@
           {% if preview.record_count is not None %}
             {% if preview.record_estimate %}roughly {% endif %}<strong>{{ preview.record_count }}</strong> pathogen concentration record{{ preview.record_count|pluralize }}
           {% endif %}.
+          {% if preview.specs_kept %}<br>{{ preview.specs_kept }} spec{{ preview.specs_kept|pluralize }} overlap the dates without lying inside them and will be kept.{% endif %}
+          {% if preview.background %}<br>This is above the size deleted in one request, so it will run in the background, one region at a time.{% endif %}
         </p>
         <ul class="messagelist">
           <li class="warning">

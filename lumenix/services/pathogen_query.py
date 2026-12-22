@@ -102,6 +102,27 @@ def _t_eval_hours(spec):
     return lookup or DEFAULT_T_EVAL_HOURS
 
 
+def _t_floor(spec):
+    """Below this temperature the pair's index is 0 (see GrowthPotentialLookup.t_floor); None when unknown."""
+    from lumenix.models import GrowthPotentialLookup
+
+    return (
+        GrowthPotentialLookup.active_objects
+        .filter(plant=spec.plant, pathogen=spec.pathogen)
+        .values_list("t_floor", flat=True)
+        .first()
+    )
+
+
+def _finite(value):
+    """A float, or None for anything that is not a finite number (the API sends NaN)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
 def fetch_pathogen_concentration(payload: dict) -> dict:
     response = requests.post(
         URL,
@@ -152,6 +173,7 @@ def sync_pathogen_query_spec(spec: PathogenQuerySpec) -> dict:
     consecutive_failures = 0
     model_missing = False
     t_eval_hours = _t_eval_hours(spec)  # one lookup per spec, not one per stored day
+    t_floor = _t_floor(spec)
     chunks = _chunk_date_range(spec.start_date, spec.end_date)
     logger.info(
         "Starting pathogen sync for spec=%s name=%s chunks=%s range=%s..%s",
@@ -278,16 +300,25 @@ def sync_pathogen_query_spec(spec: PathogenQuerySpec) -> dict:
                 seen_dates.add(observed_on)
                 outcome = item.get("outcome") or []
                 final_pair = outcome[-1] if outcome else [None, None]
-                pathogen_model_value = final_pair[1] if len(final_pair) > 1 else None
+                pathogen_model_value = _finite(final_pair[1] if len(final_pair) > 1 else None)
+                # NaN is stored as NULL: a NaN average turns the JSON that feeds
+                # the charts into something no browser can parse.
+                temperature = _finite(item.get("variable"))
+                if temperature is None:
+                    auc = None
+                elif t_floor is not None and temperature < t_floor:
+                    auc = 0.0  # below the model's floor: see GrowthPotentialLookup.t_floor
+                else:
+                    # Exact, from the curve in hand; the backfill only covers
+                    # rows synced before this field existed.
+                    auc = curve_auc(outcome, t_eval_hours)
 
                 defaults = {
                     "source_time": (item.get("time") or "").strip(),
                     "source_period": (item.get("period") or "").strip(),
                     "pathogen_model_value": pathogen_model_value,
-                    # Exact, from the curve in hand; the backfill only covers
-                    # rows synced before this field existed.
-                    "growth_potential_auc": curve_auc(outcome, t_eval_hours),
-                    "temperature_c": item.get("variable"),
+                    "growth_potential_auc": auc,
+                    "temperature_c": temperature,
                     "provenance_model_id": provenance.get("model_id") or "",
                     "provenance_model_title": provenance.get("model_title") or "",
                     "provenance_variable_name": provenance.get("variable_name") or "",

@@ -44,6 +44,28 @@ DEFAULT_PROBES = (
 BIN = 0.01
 
 
+def cold_floor(samples):
+    """
+    The temperature below which the index is forced to 0, from sorted [T, A]
+    samples: the warmest point of the cold branch's minimum. The source model
+    is extrapolated below its valid range and, for Listeria, the sampled curve
+    climbs back to about 50 by -10 °C, so without a floor every frozen day
+    would count as fast growth. None when the coldest sample is already the
+    minimum, i.e. the curve only rises with temperature.
+    """
+    if not samples:
+        return None
+    peak = max(range(len(samples)), key=lambda i: samples[i][1])
+    cold = samples[:peak + 1]
+    if len(cold) < 2:
+        return None
+    low_value = min(point[1] for point in cold)
+    warmest_low = max(i for i in range(len(cold)) if cold[i][1] <= low_value + 1e-9)
+    if warmest_low == 0:
+        return None
+    return round(cold[warmest_low][0], 2)
+
+
 def interpolate(samples, temperature):
     """Linear interpolation over sorted [T, A] samples; None outside the range."""
     if temperature is None or temperature != temperature or not samples:  # NaN-safe
@@ -108,6 +130,7 @@ def _save_lookup(plant, pathogen, samples, t_eval_hours, y0, horizon, provenance
             "samples": [[t, round(a, 4)] for t, a in ordered],
             "t_min": ordered[0][0],
             "t_max": ordered[-1][0],
+            "t_floor": cold_floor(ordered),
             "sample_count": len(ordered),
             "built_at": timezone.now(),
             "status": 1,
@@ -182,14 +205,15 @@ def lookup_for(plant, pathogen):
     return GrowthPotentialLookup.active_objects.filter(plant=plant, pathogen=pathogen).first()
 
 
-def _densify(samples):
-    """The lookup's irregular samples, expanded onto a regular 0.01 °C grid."""
+def _densify(samples, floor=None):
+    """The lookup's irregular samples on a regular 0.01 °C grid; 0 below the floor."""
     lo, hi = samples[0][0], samples[-1][0]
     steps = int(round((hi - lo) / BIN))
     grid = []
     for i in range(steps + 1):
         t = round(lo + i * BIN, 2)
-        grid.append((t, round(interpolate(samples, t), 4)))
+        value = 0.0 if floor is not None and t < floor else round(interpolate(samples, t), 4)
+        grid.append((t, value))
     return grid
 
 
@@ -199,8 +223,12 @@ def backfill(plant, pathogen, chunk_regions=10, log=lambda msg: None):
 
     Runs as one set-based UPDATE per group of regions (so no 24M-row
     transaction), joining rounded temperatures against the densified lookup in
-    a temporary table. Rows with NaN temperature, or temperatures outside the
-    sampled range, are left NULL and counted.
+    a temporary table. Temperatures stored as NaN are first set to NULL (a NaN
+    average breaks the JSON the charts read); rows with no temperature, or one
+    outside the sampled range, are left NULL and counted. Rows below the
+    lookup's cold floor are set to 0 whatever they held, so re-running the
+    command after a floor change (or after the floor was introduced) corrects
+    stored values.
     """
     lookup = lookup_for(plant, pathogen)
     if lookup is None:
@@ -210,10 +238,17 @@ def backfill(plant, pathogen, chunk_regions=10, log=lambda msg: None):
         PathogenQuerySpec.objects.filter(plant=plant, pathogen=pathogen)
         .order_by().values_list("nuts_code", flat=True).distinct()
     )
-    grid = _densify(lookup.samples)
-    totals = {"updated": 0, "regions": len(regions)}
+    grid = _densify(lookup.samples, lookup.t_floor)
+    totals = {"updated": 0, "refloored": 0, "nan_cleared": 0, "floor": lookup.t_floor, "regions": len(regions)}
 
     with connection.cursor() as cursor:
+        for column in ("temperature_c", "pathogen_model_value"):
+            cursor.execute(
+                f"UPDATE pathogen_concentration_records SET {column} = NULL "
+                f"WHERE plant = %s AND pathogen = %s AND {column} = 'NaN'::float8",
+                [plant, pathogen],
+            )
+            totals["nan_cleared"] += cursor.rowcount
         cursor.execute("CREATE TEMPORARY TABLE IF NOT EXISTS gp_bins (t_bin numeric(7,2) PRIMARY KEY, auc float8)")
         cursor.execute("TRUNCATE gp_bins")
         cursor.executemany("INSERT INTO gp_bins (t_bin, auc) VALUES (%s, %s)", grid)
@@ -234,18 +269,33 @@ def backfill(plant, pathogen, chunk_regions=10, log=lambda msg: None):
                 [plant, pathogen, chunk],
             )
             totals["updated"] += cursor.rowcount
-        log(f"  {min(i + chunk_regions, len(regions))}/{len(regions)} regions, {totals['updated']:,} rows updated")
+            if lookup.t_floor is not None:
+                cursor.execute(
+                    """
+                    UPDATE pathogen_concentration_records r
+                    SET growth_potential_auc = 0
+                    WHERE r.plant = %s AND r.pathogen = %s AND r.nuts_code = ANY(%s)
+                      AND r.temperature_c IS NOT NULL AND r.temperature_c <> 'NaN'::float8
+                      AND r.temperature_c < %s
+                      AND (r.growth_potential_auc IS NULL OR r.growth_potential_auc <> 0)
+                    """,
+                    [plant, pathogen, chunk, lookup.t_floor],
+                )
+                totals["refloored"] += cursor.rowcount
+        log(f"  {min(i + chunk_regions, len(regions))}/{len(regions)} regions, "
+            f"{totals['updated']:,} rows updated, {totals['refloored']:,} set to 0 below the floor")
 
     with connection.cursor() as cursor:
         cursor.execute(
             """
-            SELECT count(*) FILTER (WHERE temperature_c = 'NaN'::float8),
-                   count(*) FILTER (WHERE temperature_c <> 'NaN'::float8
-                                      AND (temperature_c < %s OR temperature_c > %s)),
+            SELECT count(*) FILTER (WHERE temperature_c IS NULL),
+                   count(*) FILTER (WHERE temperature_c IS NOT NULL
+                                      AND (temperature_c < %s OR temperature_c > %s)
+                                      AND NOT (%s IS NOT NULL AND temperature_c < %s)),
                    count(*) FILTER (WHERE growth_potential_auc IS NULL)
             FROM pathogen_concentration_records WHERE plant = %s AND pathogen = %s
             """,
-            [lookup.t_min, lookup.t_max, plant, pathogen],
+            [lookup.t_min, lookup.t_max, lookup.t_floor, lookup.t_floor, plant, pathogen],
         )
-        totals["nan_temperature"], totals["out_of_range"], totals["still_null"] = cursor.fetchone()
+        totals["missing_temperature"], totals["out_of_range"], totals["still_null"] = cursor.fetchone()
     return totals

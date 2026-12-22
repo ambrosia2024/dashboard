@@ -15,7 +15,7 @@ from django.shortcuts import get_object_or_404
 from django.views import View
 
 from lumenix.models import AmbraMessage, AssessmentRun
-from lumenix.views.chart_ai import chart_qa_stream
+from lumenix.views.chart_ai import FAILURE_MESSAGES, chart_qa_stream
 
 CHART_FOR_AMBRA = "c2_pathogen_over_time"
 MAX_QUESTION = 1000
@@ -117,7 +117,8 @@ class AmbraAskView(_OwnedRun):
                     yield text
             finally:
                 answer = "".join(parts).strip()
-                if answer:
+                # An outage notice is shown, not remembered as an answer.
+                if answer and answer not in FAILURE_MESSAGES:
                     AmbraMessage.objects.create(run=run, user=request.user, role=AmbraMessage.Role.AMBRA, content=answer)
 
         return StreamingHttpResponse(capture(), content_type="text/plain; charset=utf-8")

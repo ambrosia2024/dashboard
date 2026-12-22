@@ -78,7 +78,7 @@
                 </li>
 
                 {% with urlname=request.resolver_match.url_name %}
-                <li class="{% if urlname == 'risk-charts-all' or urlname == 'risk-charts-toxin' or urlname == 'risk-charts-pathogen' %}mm-active{% endif %}">
+                <li class="{% if urlname == 'risk-charts-all' %}mm-active{% endif %}">
                   <a href="javascript: void(0);" class="has-arrow" aria-expanded="false">
                     <i data-feather="activity"></i>
                     <span data-key="risk_charts">Risk Charts</span>

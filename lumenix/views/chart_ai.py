@@ -20,26 +20,24 @@ from lumenix.services.mitigation import (
 logger = logging.getLogger(__name__)
 
 
+# The texts streamed instead of an answer. Callers that persist answers
+# (views/ambra.py) must not store these as if Ambra had replied.
+UPSTREAM_DOWN = "Ambra seems to be down at the moment. Please try again after some time."
+UPSTREAM_AUTH = "Ambra is temporarily unavailable due to an authentication issue. Please try again later."
+UPSTREAM_MISSING = "Ambra is temporarily unavailable right now. Please try again later."
+UPSTREAM_OTHER = "Ambra could not process this request right now. Please try again in a moment."
+NO_POINTS = "I cannot answer yet because chart datapoints were not provided. Please refresh the page and try again."
+FAILURE_MESSAGES = frozenset({UPSTREAM_DOWN, UPSTREAM_AUTH, UPSTREAM_MISSING, UPSTREAM_OTHER, NO_POINTS})
+
+
 def _friendly_upstream_error_message(status_code: int) -> str:
     if status_code >= 500:
-        return (
-            "Ambra seems to be down at the moment. "
-            "Please try again after some time."
-        )
+        return UPSTREAM_DOWN
     if status_code in (401, 403):
-        return (
-            "Ambra is temporarily unavailable due to an authentication issue. "
-            "Please try again later."
-        )
+        return UPSTREAM_AUTH
     if status_code == 404:
-        return (
-            "Ambra is temporarily unavailable right now. "
-            "Please try again later."
-        )
-    return (
-        "Ambra could not process this request right now. "
-        "Please try again in a moment."
-    )
+        return UPSTREAM_MISSING
+    return UPSTREAM_OTHER
 
 
 def _sanitize_scalar(value):
@@ -248,10 +246,7 @@ def chart_qa_stream(request, chart_identifier: str):
     chart_points = _sanitize_chart_points(context.get("chart_points", []))
     if not chart_points:
         return StreamingHttpResponse(
-            iter([
-                "I cannot answer yet because chart datapoints were not provided. "
-                "Please refresh the page and try again."
-            ]),
+            iter([NO_POINTS]),
             content_type="text/plain; charset=utf-8",
             status=200,
         )
@@ -383,10 +378,7 @@ def chart_qa_stream(request, chart_identifier: str):
                     yield _sources_footer(measures)
         except Exception:
             logger.exception("chart_qa stream failed for chart=%s", chart_identifier)
-            yield (
-                "Ambra seems to be down at the moment. "
-                "Please try again after some time."
-            )
+            yield UPSTREAM_DOWN
         finally:
             # The gap between first_reasoning and first_content is invisible to the
             # browser, so log it here when diagnosing slow answers.
