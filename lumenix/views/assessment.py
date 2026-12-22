@@ -30,7 +30,7 @@ from lumenix.models import AssessmentRun, NutsRegion, PathogenConcept, PlantConc
 from lumenix.services.events import log_event
 from lumenix.services import outlook
 from lumenix.services.assessment import (
-    SNAPSHOT_SCHEMA, aggregate_series, build_snapshot, geographic_means,
+    SNAPSHOT_SCHEMA, TEMPERATURE_SEAM_YEAR, aggregate_series, build_snapshot, crosses_seam, geographic_means,
     month_deltas, regional_change, seasonal_matrix, variability, window_summary,
 )
 from lumenix.views.pathogen_api import _models_for_queryset, _resolve_pathogen_queryset
@@ -577,6 +577,8 @@ class AssessmentRegionalChangeView(_OwnedRunMixin, View):
             "future": {"start": future[0], "end": future[1]},
             "regions": len(values),
             "unit": "change in modelled growth potential (log10 CFU/g x h)",
+            "crosses_seam": crosses_seam(baseline, future),
+            "seam_year": TEMPERATURE_SEAM_YEAR,
         })
 
 
@@ -608,24 +610,35 @@ class AssessmentGrowthComparisonView(_OwnedRunMixin, View):
             "baseline": baseline,
             "future": future,
             "deltas": month_deltas(baseline["months"], future["months"]),
+            "crosses_seam": crosses_seam((b1, b2), (f1, f2)),
+            "seam_year": TEMPERATURE_SEAM_YEAR,
         })
 
-    def _windows(self, request, run):
-        lo, hi = run.start_date.year, run.end_date.year
+    def _default_windows(self, lo, hi):
+        """
+        Both windows on the same side of the temperature seam whenever the run
+        allows: the 30-year normals 2006-2035 and 2066-2095 when the run covers
+        them, else the run's years from 2006 split in half, else the whole span
+        split in half (the response then flags the crossing). A short run
+        cannot host two windows.
+        """
+        seam = TEMPERATURE_SEAM_YEAR
+        if lo <= seam and hi >= 2095:
+            return (seam, seam + 29, 2066, 2095)
+        start = lo
+        if lo < seam <= hi and hi - seam + 1 >= 2 * self.MIN_WINDOW_YEARS:
+            start = seam
+        span = hi - start + 1
+        if span < 2 * self.MIN_WINDOW_YEARS:
+            raise ValueError(
+                f"This run covers only {span} year(s) ({lo}–{hi}); the comparison needs "
+                f"at least {2 * self.MIN_WINDOW_YEARS} — two windows of {self.MIN_WINDOW_YEARS}."
+            )
+        mid = start + span // 2
+        return (start, mid - 1, mid, hi)
 
-        # Standard 30-year climate normals when the run covers them; otherwise
-        # split the run's own span in half. A short run cannot host two windows.
-        if lo <= 1991 and hi >= 2095:
-            defaults = (1991, 2020, 2066, 2095)
-        else:
-            span = hi - lo + 1
-            if span < 2 * self.MIN_WINDOW_YEARS:
-                raise ValueError(
-                    f"This run covers only {span} year(s) ({lo}–{hi}); the comparison needs "
-                    f"at least {2 * self.MIN_WINDOW_YEARS} — two windows of {self.MIN_WINDOW_YEARS}."
-                )
-            mid = lo + span // 2
-            defaults = (lo, mid - 1, mid, hi)
+    def _windows(self, request, run):
+        defaults = self._default_windows(run.start_date.year, run.end_date.year)
 
         def year_param(name, default):
             raw = (request.GET.get(name) or "").strip()
@@ -738,6 +751,8 @@ class AssessmentOutlookDataView(_OwnedRunMixin, View):
         defaults = outlook.default_windows(lo, hi, this_year, reference)
         return JsonResponse({
             "this_year": this_year,
+            "crosses_seam": crosses_seam(*[w for w in windows.values() if w]),
+            "seam_year": TEMPERATURE_SEAM_YEAR,
             "range": {"start": lo, "end": hi},
             "own_period": list(reference) if reference else None,
             "defaults": {key: (list(w) if w else None) for key, w in defaults.items()},

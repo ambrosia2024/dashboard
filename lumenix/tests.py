@@ -139,29 +139,30 @@ class GrowthComparisonEndpointTests(TestCase):
             vocabulary=vocab, uri="https://example.org/vocab#concept/pathogen/salmonella"
         )
         rows = []
-        # June 1st of every year 2000-2019: index 10 in the first decade, 30 in
-        # the second, so the window means are unambiguous.
-        for year in range(2000, 2020):
+        # June 1st of every year 2006-2025 (after the temperature seam): index 10
+        # in the first decade, 30 in the second, so the window means are unambiguous.
+        for year in range(2006, 2026):
             for code in ("ZZ99", "ZZ88"):
                 rows.append(PathogenConcentrationRecord(
                     plant="lettuce", pathogen="salmonella", nuts_code=code,
                     observed_on=date(year, 6, 1), pathogen_model_value=5.0,
-                    growth_potential_auc=(10.0 if year < 2010 else 30.0) + (0.0 if code == "ZZ99" else 5.0),
-                    temperature_c=(12.0 if year < 2010 else 15.0), status=1,
+                    growth_potential_auc=(10.0 if year < 2016 else 30.0) + (0.0 if code == "ZZ99" else 5.0),
+                    temperature_c=(12.0 if year < 2016 else 15.0), status=1,
                 ))
         PathogenConcentrationRecord.objects.bulk_create(rows)
         cls.assessment = AssessmentRun.objects.create(
             user=cls.user, name="t", nuts2_code="ZZ99", nuts2_name="Testland",
             crop=crop, hazard=hazard,
-            start_date=date(2000, 1, 1), end_date=date(2019, 12, 31),
+            start_date=date(2006, 1, 1), end_date=date(2025, 12, 31),
             resolution="yearly", run_status="completed", snapshot={},
         )
 
     def test_split_defaults_and_window_means(self):
         self.client.force_login(self.user)
         data = self.client.get(reverse("assessment-growth-comparison", args=[self.assessment.id])).json()
-        self.assertEqual((data["baseline"]["start"], data["baseline"]["end"]), (2000, 2009))
-        self.assertEqual((data["future"]["start"], data["future"]["end"]), (2010, 2019))
+        self.assertEqual((data["baseline"]["start"], data["baseline"]["end"]), (2006, 2015))
+        self.assertEqual((data["future"]["start"], data["future"]["end"]), (2016, 2025))
+        self.assertFalse(data["crosses_seam"])
         june_base = next(m for m in data["baseline"]["months"] if m["month"] == 6)
         june_fut = next(m for m in data["future"]["months"] if m["month"] == 6)
         self.assertEqual(june_base["value"], 10.0)
@@ -198,7 +199,7 @@ class GrowthComparisonEndpointTests(TestCase):
         from lumenix.models import PathogenConcentrationRecord
 
         PathogenConcentrationRecord.objects.filter(
-            nuts_code="ZZ99", observed_on__year__lt=2010
+            nuts_code="ZZ99", observed_on__year__lt=2016
         ).update(growth_potential_auc=0.01)
         self.client.force_login(self.user)
         data = self.client.get(reverse("assessment-growth-comparison", args=[self.assessment.id])).json()
@@ -210,10 +211,20 @@ class GrowthComparisonEndpointTests(TestCase):
         self.client.force_login(self.user)
         resp = self.client.get(
             reverse("assessment-growth-comparison", args=[self.assessment.id]),
-            {"base_start": "2000", "base_end": "2002"},
+            {"base_start": "2006", "base_end": "2008"},
         )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("at least 5 years", resp.json()["error"])
+
+    def test_windows_across_the_seam_are_flagged_on_both_cards(self):
+        """A baseline before 2006 against a future after it compares two datasets; both cards say so."""
+        self.client.force_login(self.user)
+        params = {"base_start": "1996", "base_end": "2005", "future_start": "2016", "future_end": "2025"}
+        chart = self.client.get(reverse("assessment-growth-comparison", args=[self.assessment.id]), params).json()
+        delta_map = self.client.get(reverse("assessment-regional-change", args=[self.assessment.id]), params).json()
+        self.assertTrue(chart["crosses_seam"])
+        self.assertTrue(delta_map["crosses_seam"])
+        self.assertEqual(chart["seam_year"], 2006)
 
     def test_snapshot_upgrade_waits_for_backfill(self):
         from lumenix.models import PathogenConcentrationRecord
@@ -773,6 +784,11 @@ class OutlookEndpointTests(TestCase):
         data = self.get({"recent_start": "2005", "recent_end": "2014"}, run=self.past_run).json()
         self.assertEqual(data["edited"], ["recent"])
         self.assertEqual(data["windows"][0]["start"], 2005)
+
+    def test_own_period_spanning_the_seam_is_flagged(self):
+        """A 2000-2019 run's own period straddles 2006; the recent past of a long run does not."""
+        self.assertTrue(self.get(run=self.past_run).json()["crosses_seam"])
+        self.assertFalse(self.get(run=self.full_run).json()["crosses_seam"])
 
     def test_run_too_short_for_an_outlook_is_refused(self):
         resp = self.get(run=self.short_run)
@@ -1695,3 +1711,40 @@ class LegacyRoutesGoneTests(SimpleTestCase):
         for name in ("risk-charts-toxin", "risk-charts-pathogen"):
             with self.assertRaises(NoReverseMatch):
                 reverse(name)
+
+
+class TemperatureSeamTests(SimpleTestCase):
+    """Comparisons stay on one side of the 2006 seam in the temperature data when the run allows."""
+
+    def windows(self, lo, hi):
+        from lumenix.views.assessment import AssessmentGrowthComparisonView
+        return AssessmentGrowthComparisonView()._default_windows(lo, hi)
+
+    def test_crossing_detection(self):
+        from lumenix.services.assessment import crosses_seam
+        self.assertTrue(crosses_seam((1991, 2005), (2006, 2020)))   # one window each side
+        self.assertTrue(crosses_seam((1991, 2020)))                 # one window spanning it
+        self.assertFalse(crosses_seam((2006, 2012), (2013, 2020)))
+        self.assertFalse(crosses_seam((1971, 1990), (1991, 2005)))
+
+    def test_long_run_uses_normals_after_the_seam(self):
+        self.assertEqual(self.windows(1971, 2095), (2006, 2035, 2066, 2095))
+        self.assertEqual(self.windows(2006, 2095), (2006, 2035, 2066, 2095))
+
+    def test_run_across_the_seam_splits_its_years_from_2006(self):
+        # 1991-2020 held 15 years each side; both windows now come from 2006 on.
+        self.assertEqual(self.windows(1991, 2020), (2006, 2012, 2013, 2020))
+
+    def test_too_few_years_after_the_seam_falls_back_to_the_whole_span(self):
+        from lumenix.services.assessment import crosses_seam
+        windows = self.windows(2000, 2012)   # only 7 years from 2006: not two windows of 5
+        self.assertEqual(windows, (2000, 2005, 2006, 2012))
+        self.assertTrue(crosses_seam(windows[:2], windows[2:]))
+
+    def test_runs_wholly_on_one_side_split_in_half(self):
+        self.assertEqual(self.windows(1971, 2000), (1971, 1985, 1986, 2000))
+        self.assertEqual(self.windows(2010, 2095), (2010, 2052, 2053, 2095))
+
+    def test_short_run_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.windows(2016, 2024)

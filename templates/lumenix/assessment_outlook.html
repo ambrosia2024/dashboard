@@ -70,6 +70,7 @@
         <div class="ws-ol-grid" id="ol-cards" aria-live="polite">
             <div class="ws-chart-loading"><span class="ws-spinner"></span>Working out the outlook…</div>
         </div>
+        <p class="ws-seam-note" id="ol-seam" hidden></p>
         <div class="ws-ol-bar">
             <span id="ol-msg" class="ws-ol-status" role="status"></span>
             <a href="#" id="ol-reset" hidden>Reset to the default windows</a>
@@ -370,6 +371,15 @@
                 }
                 state = pending; writeUrl(state);
                 latest = res.d;
+                // A run whose own period spans 2006 compares two datasets: say so.
+                var seamNote = $("ol-seam"), seam = String(latest.seam_year || 2006);
+                seamNote.hidden = !latest.crosses_seam;
+                seamNote.textContent = latest.crosses_seam
+                    ? "The temperature data behind this run changes character at the start of " + seam +
+                      ": before it the seasonal swing is about a third of what it is after, with the same yearly mean. " +
+                      "The windows here are not all on the same side of that year, so part of the change shown is a change of data, not of climate. " +
+                      "Use Change to compare windows from " + seam + " onwards."
+                    : "";
                 say(editing ? editing + " updated." : "", false);
                 render();
                 return true;

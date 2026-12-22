@@ -710,6 +710,8 @@ body.ws-modal-open { overflow: hidden; }
 .ws-cmp-controls label { display: flex; align-items: center; gap: 6px; }
 .ws-cmp-controls input[type="number"] { width: 76px; padding: 5px 7px; border: 1px solid var(--ws-border); border-radius: 7px; font-size: 13px; color: var(--ws-ink); }
 .ws-cmp-msg { color: var(--ws-danger); font-size: 12.5px; }
+/* A caveat about the data behind a chart: amber so it reads as a warning, not an error. */
+.ws-seam-note { margin: 8px 2px 0; padding: 6px 10px; border-left: 3px solid #f59e0b; border-radius: 6px; background: #fffbeb; color: #92400e; font-size: 12.5px; line-height: 1.5; }
 
 /* Pathogen growth in Europe: animated map with a player bar. */
 .ws-gm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 32%); gap: 20px; align-items: start; }
