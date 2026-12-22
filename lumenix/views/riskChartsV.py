@@ -19,10 +19,6 @@ class RiskChartsView(DashboardModeMixin, LoginRequiredMixin, TemplateView):
             return ["lumenix/risk_charts.html"]
         if name == "risk-charts-item":
             return ["lumenix/risk_charts_new.html"]
-        if name == "risk-charts-toxin":
-            return ["lumenix/risk_charts_new.html"]
-        if name == "risk-charts-pathogen":
-            return ["lumenix/risk_charts_new.html"]
 
         return [self.template_name]
 
@@ -82,20 +78,6 @@ class RiskChartsView(DashboardModeMixin, LoginRequiredMixin, TemplateView):
                         "template_name": standalone.template_name,
                         "config": standalone.default_config or {},
                     }
-
-        # If this is the toxin-only page, force it to toxin chart (by identifier)
-        if self.request.resolver_match.url_name == "risk-charts-toxin":
-            toxin = next(
-                (c for c in charts if c["identifier"] in ("toxin_over_time")), None)
-            if toxin:
-                ctx["selected_chart"] = toxin
-
-        # If this is the pathogen-only page, force it to pathogen chart (by identifier)
-        if self.request.resolver_match.url_name == "risk-charts-pathogen":
-            pathogen = next(
-                (c for c in charts if c["identifier"] in ("pathogen_concentration_over_time")), None)
-            if pathogen:
-                ctx["selected_chart"] = pathogen
 
         # Guard: if the selected chart is greyed-out (disabled) for the active view,
         # the template shows a "not available in this view" notice instead of the chart.

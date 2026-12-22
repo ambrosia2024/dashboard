@@ -36,9 +36,13 @@ from .services.models_sync import sync_models
 from .services.nuts_sync import sync_nuts
 from .services.pathogen_query import sync_pathogen_query_spec
 from .services.vocabulary_sync import sync_vocabulary
+from .services.pathogen_delete import (
+    MAX_INLINE_DELETE, delete_scope, delete_specs_with_records, filter_records, filter_specs,
+    mark_specs_unsynced as _mark_specs_unsynced,
+)
 from .tasks import (
-    ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, admin_sync_lock_ttl, sync_pathogen_query_spec_task,
-    sync_pathogen_query_specs_batch_task,
+    ADMIN_SYNC_LOCK_KEY, ADMIN_SYNC_PATHOGEN_LABEL, admin_sync_lock_ttl, delete_pathogen_scope_task,
+    delete_specs_with_records_task, sync_pathogen_query_spec_task, sync_pathogen_query_specs_batch_task,
 )
 
 
@@ -146,36 +150,6 @@ def _queue_pathogen_specs_in_background(spec_ids, lock_key=None):
     return sync_pathogen_query_specs_batch_task.delay(spec_ids, lock_key=lock_key)
 
 
-def _mark_specs_unsynced(record_qs, exclude_pk=None):
-    """
-    Clear ``last_synced_at`` on every spec whose scope overlaps the records in
-    ``record_qs``. Call it *before* deleting those records: the scheduled sync
-    only looks at specs with no ``last_synced_at``, so without this a spec
-    whose rows were deleted keeps reading "Synced" and the gap is never
-    refetched. Returns how many specs were reset.
-    """
-    scopes = (
-        record_qs.order_by()
-        .values("plant", "pathogen", "nuts_code")
-        .annotate(first=Min("observed_on"), last=Max("observed_on"))
-    )
-    reset = 0
-    now = timezone.now()
-    for scope in scopes:
-        specs = PathogenQuerySpec.objects.filter(
-            plant=scope["plant"],
-            pathogen=scope["pathogen"],
-            nuts_code=scope["nuts_code"],
-            start_date__lte=scope["last"],
-            end_date__gte=scope["first"],
-            last_synced_at__isnull=False,
-        )
-        if exclude_pk is not None:
-            specs = specs.exclude(pk=exclude_pk)
-        reset += specs.update(last_synced_at=None, updated_at=now)
-    return reset
-
-
 def _resync_note(reset_specs):
     if not reset_specs:
         return ""
@@ -183,6 +157,20 @@ def _resync_note(reset_specs):
         f" {reset_specs} overlapping query spec(s) will be fetched again by the scheduled sync; "
         f"park them first if the data should stay deleted."
     )
+
+
+def _check_pathogen_dates(form, start_date, end_date):
+    """The same range rule for the single-spec form and the bulk form: inside the
+    source data's period, end after start. A spec outside it gets a 400 from the
+    source, which the sync reads as "no model for this pair" and parks it with
+    that misleading reason."""
+    range_start, range_end = _pathogen_supported_date_range()
+    if start_date and end_date and start_date > end_date:
+        form.add_error("end_date", "End date must be on or after start date.")
+    if start_date and start_date < range_start:
+        form.add_error("start_date", f"Start date cannot be before {range_start.isoformat()} for pathogen data.")
+    if end_date and end_date > range_end:
+        form.add_error("end_date", f"End date cannot be after {range_end.isoformat()} for pathogen data.")
 
 
 def _parse_iso_date_setting(value, fallback):
@@ -291,6 +279,7 @@ class PathogenQuerySpecAdminForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        _check_pathogen_dates(self, cleaned_data.get("start_date"), cleaned_data.get("end_date"))
         cleaned_data["name"] = self._build_spec_name(cleaned_data)
         return cleaned_data
 
@@ -385,19 +374,21 @@ class PathogenBulkGenerateForm(forms.Form):
         nuts_scope = cleaned_data.get("nuts_scope")
         nuts_code = (cleaned_data.get("nuts_code") or "").strip()
 
-        range_start, range_end = _pathogen_supported_date_range()
-        if start_date and end_date and start_date > end_date:
-            self.add_error("end_date", "End date must be on or after start date.")
-        if start_date and start_date < range_start:
-            self.add_error("start_date", f"Start date cannot be before {range_start.isoformat()} for pathogen data.")
-        if end_date and end_date > range_end:
-            self.add_error("end_date", f"End date cannot be after {range_end.isoformat()} for pathogen data.")
+        _check_pathogen_dates(self, start_date, end_date)
 
         if nuts_scope == "single_nuts2":
             if not nuts_code:
                 self.add_error("nuts_code", "Select a NUTS level 2 region.")
             elif nuts_code not in self._valid_nuts_codes:
                 self.add_error("nuts_code", "Choose a valid synced NUTS level 2 code from the suggestions.")
+        elif nuts_code:
+            # The default scope is every region: a typed region with the scope
+            # left alone would create and queue hundreds of specs by mistake.
+            self.add_error(
+                "nuts_scope",
+                "You typed a region but the scope is still every NUTS level 2 region. Choose "
+                "'One NUTS level 2 region', or clear the region to generate for all.",
+            )
 
         return cleaned_data
 
@@ -894,28 +885,31 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
                 ),
             )
 
-        total_specs = 0
-        total_records = 0
-        reset_specs = 0
-        for spec in queryset:
-            records = PathogenConcentrationRecord.objects.filter(
-                plant=spec.plant,
-                pathogen=spec.pathogen,
-                nuts_code=spec.nuts_code,
-                observed_on__gte=spec.start_date,
-                observed_on__lte=spec.end_date,
+        spec_ids = list(queryset.values_list("pk", flat=True))
+        estimated = sum((spec_record_count(spec) or (0, False))[0] for spec in queryset)
+        if estimated > MAX_INLINE_DELETE:
+            if not _pathogen_sync_queue_available():
+                self.message_user(
+                    request,
+                    f"About {estimated:,} records: too many to delete in one request, and background jobs are "
+                    f"not configured (CELERY_BROKER_URL). Delete fewer specs at a time.",
+                    level=messages.ERROR,
+                )
+                return None
+            delete_specs_with_records_task.delay(spec_ids)
+            self.message_user(
+                request,
+                f"Deleting {len(spec_ids)} spec(s) and about {estimated:,} records in the background, "
+                f"one spec at a time. The list updates as they go.",
+                level=messages.SUCCESS,
             )
-            # One transaction per spec (not per batch, to keep locks short): a
-            # dropped connection must not leave a spec whose records are gone.
-            with transaction.atomic():
-                reset_specs += _mark_specs_unsynced(records, exclude_pk=spec.pk)
-                total_records += records.delete()[0]
-                spec.delete()
-            total_specs += 1
+            return None
+
+        totals = delete_specs_with_records(spec_ids)
         self.message_user(
             request,
-            f"Deleted {total_specs} pathogen query spec(s) and {total_records:,} matching pathogen record(s)."
-            + _resync_note(reset_specs),
+            f"Deleted {totals['specs']} pathogen query spec(s) and {totals['records']:,} matching pathogen record(s)."
+            + _resync_note(totals["reset"]),
             level=messages.SUCCESS,
         )
         return None
@@ -925,10 +919,10 @@ class PathogenQuerySpecAdmin(Select2FilterAdminMixin, admin.ModelAdmin):
 class GrowthPotentialLookupAdmin(admin.ModelAdmin):
     """Read-only view of the sampled A(T) tables; rebuild via the management command."""
 
-    list_display = ("plant", "pathogen", "t_eval_hours", "range_display", "sample_count", "built_at", "status")
+    list_display = ("plant", "pathogen", "t_eval_hours", "range_display", "t_floor", "sample_count", "built_at", "status")
     readonly_fields = (
         "plant", "pathogen", "model_id", "model_title", "y0", "horizon_hours",
-        "t_eval_hours", "samples", "t_min", "t_max", "sample_count", "built_at",
+        "t_eval_hours", "samples", "t_min", "t_max", "t_floor", "sample_count", "built_at",
         "created_at", "updated_at",
     )
     exclude = ("deleted_at",)
@@ -986,7 +980,7 @@ class PathogenConcentrationRecordAdmin(Select2FilterAdminMixin, admin.ModelAdmin
         "deleted_at", "created_at", "updated_at",
     )
 
-    MAX_BULK_DELETE = 200_000
+    MAX_BULK_DELETE = MAX_INLINE_DELETE
 
     # ---- columns ---------------------------------------------------------
 
@@ -1132,7 +1126,7 @@ class PathogenConcentrationRecordAdmin(Select2FilterAdminMixin, admin.ModelAdmin
             self.message_user(
                 request,
                 f"{count:,} records selected. Deleting more than {self.MAX_BULK_DELETE:,} rows here "
-                f"would hold a lock for a long time - delete the query specs instead.",
+                f"would hold a lock for a long time - delete the query specs instead, which runs in the background.",
                 level=messages.ERROR,
             )
             return None
@@ -1512,36 +1506,6 @@ def _bulk_generate_pathogen_specs_view(request):
     return TemplateResponse(request, "admin/pathogen_bulk_generate.html", context)
 
 
-def _filter_pathogen_records(*, plant="", pathogen="", nuts_code="", start_date=None, end_date=None):
-    queryset = PathogenConcentrationRecord.objects.all()
-    if plant:
-        queryset = queryset.filter(plant=plant)
-    if pathogen:
-        queryset = queryset.filter(pathogen=pathogen)
-    if nuts_code:
-        queryset = queryset.filter(nuts_code=nuts_code)
-    if start_date:
-        queryset = queryset.filter(observed_on__gte=start_date)
-    if end_date:
-        queryset = queryset.filter(observed_on__lte=end_date)
-    return queryset
-
-
-def _filter_pathogen_specs(*, plant="", pathogen="", nuts_code="", start_date=None, end_date=None):
-    queryset = PathogenQuerySpec.objects.all()
-    if plant:
-        queryset = queryset.filter(plant=plant)
-    if pathogen:
-        queryset = queryset.filter(pathogen=pathogen)
-    if nuts_code:
-        queryset = queryset.filter(nuts_code=nuts_code)
-    if start_date:
-        queryset = queryset.filter(end_date__gte=start_date)
-    if end_date:
-        queryset = queryset.filter(start_date__lte=end_date)
-    return queryset
-
-
 def _record_count_preview(queryset):
     """(count, is_estimate): exact below EXACT_COUNT_BELOW, the planner's figure above."""
     estimate = planner_row_estimate(queryset)
@@ -1554,7 +1518,8 @@ def _bulk_delete_pathogen_data_view(request):
     """
     Two POSTs: the first shows what the filters match (spec count, record
     count or estimate) and asks for confirmation; the second, carrying
-    ``confirmed=1``, deletes. Nothing is deleted on a single request.
+    ``confirmed=1``, deletes. Nothing is deleted on a single request. Above
+    MAX_INLINE_DELETE records the delete runs in the background.
     """
     _require_perms(request, "lumenix.delete_pathogenconcentrationrecord", "lumenix.delete_pathogenqueryspec")
 
@@ -1569,32 +1534,49 @@ def _bulk_delete_pathogen_data_view(request):
             "end_date": form.cleaned_data.get("end_date"),
         }
         target = form.cleaned_data["delete_target"]
-        record_qs = _filter_pathogen_records(**scope) if target in {"records", "both"} else None
-        spec_qs = _filter_pathogen_specs(**scope) if target in {"specs", "both"} else None
+        record_qs = filter_records(**scope) if target in {"records", "both"} else None
+        spec_qs = filter_specs(**scope, within=True) if target in {"specs", "both"} else None
+        # Specs that overlap the dates without lying inside them are kept.
+        kept = (filter_specs(**scope, within=False).count() - spec_qs.count()) if spec_qs is not None else 0
+        records = _record_count_preview(record_qs) if record_qs is not None else None
 
         if request.POST.get("confirmed") != "1":
-            records = _record_count_preview(record_qs) if record_qs is not None else None
             preview = {
                 "record_count": records[0] if records else None,
                 "record_estimate": records[1] if records else False,
                 "spec_count": spec_qs.count() if spec_qs is not None else None,
+                "specs_kept": kept,
+                "background": bool(records and records[0] > MAX_INLINE_DELETE),
                 "target": dict(PathogenBulkDeleteForm.DELETE_TARGET_CHOICES)[target],
                 "fields": [
                     (key, value) for key, value in request.POST.items()
                     if key not in ("csrfmiddlewaretoken", "confirmed")
                 ],
             }
-        else:
-            deleted_records = deleted_specs = reset_specs = 0
-            with transaction.atomic():
-                if record_qs is not None:
-                    reset_specs = _mark_specs_unsynced(record_qs)
-                    deleted_records = record_qs.delete()[0]
-                if spec_qs is not None:
-                    deleted_specs = spec_qs.delete()[0]
+        elif records and records[0] > MAX_INLINE_DELETE:
+            if not _pathogen_sync_queue_available():
+                messages.error(
+                    request,
+                    f"About {records[0]:,} records: too many to delete in one request, and background jobs "
+                    f"are not configured (CELERY_BROKER_URL). Narrow the filters.",
+                )
+                return redirect("admin:pathogen-bulk-delete")
+            scope_json = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in scope.items()}
+            delete_pathogen_scope_task.delay(scope_json, target)
             messages.success(
                 request,
-                f"Deleted pathogen data: specs={deleted_specs}, records={deleted_records}." + _resync_note(reset_specs),
+                f"Deleting about {records[0]:,} records"
+                + (f" and {spec_qs.count()} spec(s)" if spec_qs is not None else "")
+                + " in the background, one region at a time. Overlapping specs are marked for re-sync as they go.",
+            )
+            return redirect("admin:index")
+        else:
+            totals = delete_scope(scope, target)
+            messages.success(
+                request,
+                f"Deleted pathogen data: specs={totals['specs']}, records={totals['records']}."
+                + (f" {kept} overlapping spec(s) kept because the dates do not cover their whole range." if kept else "")
+                + _resync_note(totals["reset"]),
             )
             return redirect("admin:index")
 

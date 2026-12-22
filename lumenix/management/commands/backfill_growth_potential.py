@@ -29,7 +29,9 @@ class Command(BaseCommand):
             self.stdout.write(f"Backfilling {plant} x {pathogen}...")
             totals = backfill(plant, pathogen, log=self.stdout.write)
             style = self.style.SUCCESS if not totals["out_of_range"] else self.style.WARNING
+            floor = "none" if totals["floor"] is None else f"{totals['floor']:g} °C"
             self.stdout.write(style(
-                f"  updated {totals['updated']:,} rows | NaN temperature {totals['nan_temperature']:,} | "
+                f"  updated {totals['updated']:,} rows | set to 0 below the floor ({floor}) {totals['refloored']:,} | "
+                f"NaN cleared {totals['nan_cleared']:,} | no temperature {totals['missing_temperature']:,} | "
                 f"outside sampled range {totals['out_of_range']:,} | still NULL {totals['still_null']:,}"
             ))

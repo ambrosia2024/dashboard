@@ -177,3 +177,23 @@ def sync_pathogen_query_specs_batch_task(self, spec_ids: list[int], lock_key: st
     finally:
         if lock_key:
             cache.delete(lock_key)
+
+
+@shared_task(bind=True)
+def delete_pathogen_scope_task(self, scope: dict, target: str):
+    """The bulk-delete page, when the count is above MAX_INLINE_DELETE."""
+    from lumenix.services.pathogen_delete import delete_scope
+
+    totals = delete_scope(scope, target)
+    logger.info("Bulk pathogen delete finished: scope=%s target=%s %s", scope, target, totals)
+    return totals
+
+
+@shared_task(bind=True)
+def delete_specs_with_records_task(self, spec_ids: list[int]):
+    """The 'delete specs and their records' action, when the count is above MAX_INLINE_DELETE."""
+    from lumenix.services.pathogen_delete import delete_specs_with_records
+
+    totals = delete_specs_with_records(spec_ids)
+    logger.info("Spec delete finished: specs=%s %s", spec_ids, totals)
+    return totals

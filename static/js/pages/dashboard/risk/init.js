@@ -848,8 +848,6 @@ function getRiskDateStorageScope() {
   if (selectedChart) return selectedChart;
 
   const path = window.location.pathname.replace(/\/+$/, "");
-  if (path.endsWith("/risk-charts/toxin")) return "toxin_over_time";
-  if (path.endsWith("/risk-charts/pathogen")) return "pathogen_concentration_over_time";
   if (path.endsWith("/risk-charts")) return "all_risk_charts";
 
   return "risk_default";
@@ -1140,12 +1138,7 @@ function setRiskDateRangeHint() {
 
 function isDedicatedPathogenChartContext() {
   const selectedChart = (window.__AMBROSIA_SELECTED_RISK_CHART || "").trim().toLowerCase();
-  if (selectedChart === "pathogen_concentration_over_time" || selectedChart === "c2_pathogen_over_time") {
-    return true;
-  }
-
-  const path = window.location.pathname.replace(/\/+$/, "");
-  return path.endsWith("/risk-charts/pathogen");
+  return selectedChart === "pathogen_concentration_over_time" || selectedChart === "c2_pathogen_over_time";
 }
 
 function isSystemGeneratedRiskRange(start, end) {

@@ -858,6 +858,12 @@ class GrowthPotentialLookup(BaseModel):
     samples = models.JSONField(help_text="Sorted [temperature_c, auc] pairs at t_eval_hours.")
     t_min = models.FloatField()
     t_max = models.FloatField()
+    # Below this temperature the index is stored as 0. The source model's curve
+    # is extrapolated below its valid range and, for Listeria, climbs back to
+    # about 50 by -10 °C; the floor is where the sampled curve bottoms out on the
+    # cold side (about 5 °C for both current models). None when the sampled
+    # curve only rises with temperature.
+    t_floor = models.FloatField(null=True, blank=True)
     sample_count = models.IntegerField(default=0)
     built_at = models.DateTimeField(null=True, blank=True)
 

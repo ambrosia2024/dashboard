@@ -22,8 +22,10 @@
 {# 4) Page initialiser for charts #}
 <script src="{% static 'js/pages/dashboard/risk/init.js' %}"></script>
 
-{# 5) Map data and initialiser (order matters) #}
-<script src="{% static 'js/pages/dashboard/risk/charts/dummy_geojson.js' %}"></script>
+{# 5) Map data and initialiser (order matters). No placeholder regions here: the
+   map waits for load_nuts_geojson's promise, which builds frames for the rolling
+   demo window. A synchronous placeholder used to pre-fill RISK_GEOJSON with 2021-2023
+   rectangles, so the map rendered those and never waited for the real regions. #}
 <script src="{% static 'js/pages/dashboard/risk/charts/load_nuts_geojson.js' %}"></script>
 <script src="{% static 'js/pages/dashboard/risk/charts/map_init.js' %}"></script>
 
