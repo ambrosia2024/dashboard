@@ -172,12 +172,14 @@ $(document).ready(function () {
 
             $("#locationResults").empty().show();
 
+            // Names come from OpenStreetMap, which anyone can edit: set them as
+            // text so a name containing markup cannot run in the page.
             data.forEach((location) => {
-                $("#locationResults").append(`
-                    <li class="list-group-item location-option" data-lat="${location.lat}" data-lon="${location.lon}">
-                        ${location.display_name}
-                    </li>
-                `);
+                $("<li>", {
+                    "class": "list-group-item location-option",
+                    "data-lat": location.lat,
+                    "data-lon": location.lon
+                }).text(location.display_name).appendTo("#locationResults");
             });
 
             resetSearchButton();
@@ -203,8 +205,11 @@ $(document).ready(function () {
         if (window.searchMarker) {
             map.removeLayer(window.searchMarker);
         }
+        // bindPopup() parses a string as HTML; hand it a text node instead.
+        var popupContent = document.createElement("div");
+        popupContent.textContent = displayName;
         window.searchMarker = L.marker([lat, lon]).addTo(map)
-            .bindPopup(displayName).openPopup();
+            .bindPopup(popupContent).openPopup();
 
         // Fetch and highlight the NUTS2 region
         fetchNUTSRegions(lat, lon);

@@ -370,9 +370,12 @@ def sync_pathogen_query_spec(spec: PathogenQuerySpec) -> dict:
         if REQUEST_DELAY_SECONDS > 0 and index < len(chunks) - 1:
             time.sleep(REQUEST_DELAY_SECONDS)
 
-    if successful_chunks and not failed_ranges:
-        spec.last_synced_at = timezone.now()
-        spec.save(update_fields=["last_synced_at", "updated_at"])
+    if successful_chunks and not failed_ranges and not model_missing:
+        # update(), not save(): the spec may have been deleted while this ran,
+        # and a save() on a missing row raises and ends the whole batch.
+        now = timezone.now()
+        PathogenQuerySpec.objects.filter(pk=spec.pk).update(last_synced_at=now, updated_at=now)
+        spec.last_synced_at = now
 
     summary = {
         "created": created,
