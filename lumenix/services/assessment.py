@@ -297,3 +297,22 @@ def build_snapshot(qs, resolution):
             "The variability figures describe the spread of the index itself; they are not an uncertainty estimate.",
         ],
     }
+
+
+# The temperature series behind the records changes character at the start of
+# 2006: the climate model's historical period ends in 2005 and its scenario
+# period begins in 2006 with about three times the seasonal swing and the same
+# annual mean (Darmstadt 2001-2005 spans 4 to 15 °C, 2006-2010 spans -3 to
+# 20 °C). Two windows on different sides of that year, or one window spanning
+# it, compare two datasets as much as two climates, so the pages say so and
+# the default windows stay on one side whenever the run allows.
+TEMPERATURE_SEAM_YEAR = 2006
+
+
+def crosses_seam(*windows):
+    """True unless every (start, end) window lies wholly on one side of TEMPERATURE_SEAM_YEAR."""
+    sides = set()
+    for start, end in windows:
+        sides.add(start < TEMPERATURE_SEAM_YEAR)
+        sides.add(end < TEMPERATURE_SEAM_YEAR)
+    return len(sides) > 1
