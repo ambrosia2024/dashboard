@@ -1,10 +1,14 @@
 # lumenix/views/situations.py
 """
-V2 design 05 — Saved situations and assessment history.
+V2 design 05, split in two pages:
 
-One page with two tabs: named saved situations (rename, duplicate, delete)
-and the run history (search, filters, a detail panel per run with
-Run again / Open original / Duplicate settings / Delete).
+- SituationsView  /situations/  named saved situations (rename, duplicate, delete)
+- HistoryView     /history/     the run history (search, filters, a detail panel
+                                per run with Run again / Open original /
+                                Duplicate settings / Delete)
+
+They used to be two tabs of one page; old links still carry ?tab=history and
+are redirected.
 """
 
 from datetime import timedelta
@@ -24,6 +28,25 @@ from lumenix.services.events import log_event
 
 class SituationsView(LoginRequiredMixin, TemplateView):
     template_name = "lumenix/situations.html"
+
+    def get(self, request, *args, **kwargs):
+        if request.GET.get("tab") == "history":
+            params = request.GET.copy()
+            params.pop("tab")
+            query = params.urlencode()
+            return redirect(reverse("history") + (f"?{query}" if query else ""))
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        situations = SavedSituation.active_objects.filter(user=self.request.user).select_related("crop", "hazard")
+        log_event(self.request, UserEvent.Event.SITUATIONS_LIST, situations=situations.count())
+        ctx["situations"] = situations
+        return ctx
+
+
+class HistoryView(LoginRequiredMixin, TemplateView):
+    template_name = "lumenix/history.html"
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -57,8 +80,6 @@ class SituationsView(LoginRequiredMixin, TemplateView):
         synced_at = timezone.datetime.fromtimestamp(fetched_ms / 1000, tz=timezone.get_current_timezone()) if fetched_ms else None
 
         ctx.update({
-            "tab": "history" if g.get("tab") == "history" else "saved",
-            "situations": SavedSituation.active_objects.filter(user=user).select_related("crop", "hazard"),
             "runs": runs,
             "selected": selected,
             "selected_newer": newer,
@@ -117,4 +138,4 @@ class RunDeleteView(LoginRequiredMixin, View):
         run = get_object_or_404(AssessmentRun.active_objects, pk=self.kwargs["run_id"], user=request.user)
         run.soft_delete()
         messages.success(request, f"{run.run_code} removed from your history.")
-        return redirect(f"{reverse('situations')}?tab=history")
+        return redirect(reverse("history"))

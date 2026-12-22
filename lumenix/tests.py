@@ -1333,3 +1333,55 @@ class AssessmentFormPrefillTests(TestCase):
         response = self.client.get(reverse("assessment-new") + f"?situation={self.situation.id}")
         self.assertEqual(response.context["form"]["situation_id"], self.situation.id)
         self.assertEqual(response.context["form"]["save"], "on")
+
+
+class HistoryPageTests(TestCase):
+    """Saved situations and the run history are separate pages."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import AssessmentRun, SavedSituation, UserProfile
+
+        cls.user = get_user_model().objects.create_user("hist", password="x", first_name="H", last_name="I")
+        UserProfile.objects.update_or_create(user=cls.user, defaults={"role": "farmer"})
+        cls.situation = SavedSituation.objects.create(
+            user=cls.user, name="My saved field", nuts2_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2010, 12, 31),
+        )
+        cls.earlier = AssessmentRun.objects.create(
+            user=cls.user, name="My earlier run", nuts2_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2010, 12, 31), snapshot={},
+        )
+
+    def test_situations_page_lists_situations_only(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("situations"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "My saved field")
+        self.assertNotContains(response, "My earlier run")
+        self.assertContains(response, reverse("history"))
+
+    def test_history_page_lists_runs_only(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("history") + f"?run={self.earlier.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "My earlier run")
+        self.assertNotContains(response, "My saved field")
+        self.assertEqual(response.context["selected"], self.earlier)
+
+    def test_old_tab_links_redirect_with_their_query(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("situations") + f"?tab=history&run={self.earlier.id}&q=earlier")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], reverse("history") + f"?run={self.earlier.id}&q=earlier")
+
+    def test_sidebar_history_entry_points_at_the_new_page(self):
+        from lumenix.models import AdminMenuMaster
+
+        self.assertEqual(AdminMenuMaster.objects.get(menu_name="History").menu_route, "history")
+        self.assertFalse(AdminMenuMaster.objects.filter(menu_route="/situations/?tab=history").exists())
+
+    def test_deleting_a_run_returns_to_the_history(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("assessment-delete", args=[self.earlier.id]))
+        self.assertEqual(response["Location"], reverse("history"))

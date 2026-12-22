@@ -9,7 +9,7 @@ from .views.workspace import PreferencesView, WorkspaceView
 from .views.growth_map import PathogenGrowthFramesView, PathogenGrowthMapView
 from .views.ambra import AmbraAskView, AmbraDownloadView, AmbraMessagesView
 from .views.situations import (
-    RunDeleteView, SituationDeleteView, SituationDuplicateView, SituationRenameView, SituationsView,
+    HistoryView, RunDeleteView, SituationDeleteView, SituationDuplicateView, SituationRenameView, SituationsView,
 )
 from .views.assessment import (
     AssessmentCreateView, AssessmentExportView, AssessmentGeographicView, AssessmentOutcomeView,
@@ -31,6 +31,7 @@ urlpatterns = [
     path("api/assessments/<int:run_id>/ambra/", AmbraMessagesView.as_view(), name="assessment-ambra-messages"),
     path("api/assessments/<int:run_id>/ambra/ask/", AmbraAskView.as_view(), name="assessment-ambra-ask"),
     path("situations/", SituationsView.as_view(), name="situations"),
+    path("history/", HistoryView.as_view(), name="history"),
     path("situations/<int:situation_id>/rename/", SituationRenameView.as_view(), name="situation-rename"),
     path("situations/<int:situation_id>/duplicate/", SituationDuplicateView.as_view(), name="situation-duplicate"),
     path("situations/<int:situation_id>/delete/", SituationDeleteView.as_view(), name="situation-delete"),
