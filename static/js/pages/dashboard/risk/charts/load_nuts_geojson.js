@@ -57,7 +57,8 @@
             const region_id = nutsId(f);
             const region_name = nutsName(f);
 
-            for (const year of [2021, 2022, 2023]) {
+            const years = window.riskDemoWindow ? window.riskDemoWindow().years : [2021, 2022, 2023];
+            for (const year of years) {
                 for (let month = 1; month <= 12; month++) {
                     for (const crop of CROPS) {
                         for (const pathogen of PATHOGENS) {

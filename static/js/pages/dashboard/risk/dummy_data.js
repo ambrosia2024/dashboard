@@ -35,10 +35,12 @@
         const rows = [];
         const d = new Date(start);
 
-        // Walk month by month
+        // Walk month by month, in UTC. The date is stamped with toISOString(),
+        // so stepping in local time put every summer month a day early in
+        // Amsterdam (DST) and every month a day early west of Greenwich.
         while (d <= end) {
-            const year = d.getFullYear();
-            const month = d.getMonth() + 1; // 1..12
+            const year = d.getUTCFullYear();
+            const month = d.getUTCMonth() + 1; // 1..12
             const iso = d.toISOString().slice(0, 10);
 
             // --- Seasonality: higher in summer(6–8) & autumn(9–10) ---
@@ -130,7 +132,7 @@
             });
 
             // next month
-            d.setMonth(d.getMonth() + 1);
+            d.setUTCMonth(d.getUTCMonth() + 1);
         }
         return rows;
     }

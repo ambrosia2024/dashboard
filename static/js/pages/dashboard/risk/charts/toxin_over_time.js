@@ -87,14 +87,17 @@ window.renderToxinChart = function (domId, rows, pairLabel = "", cfg = {}) {
             itemStyle: { color: BRAND_BLUE }
         },
         {
-            // horizontal limit line
+            // horizontal limit line, and the vertical today marker
             type: 'line',
-            markLine: limit == null ? undefined : {
-                symbol: 'none',
-                data: [{ yAxis: limit, name: 'Action limit' }],
-                lineStyle: { color: '#d62728', width: 2 },
-                label: { formatter: `Limit: ${limit} μg/kg` }
-            }
+            markLine: (function () {
+                const data = [];
+                if (limit != null) {
+                    data.push({ yAxis: limit, name: 'Action limit', lineStyle: { color: '#d62728', width: 2 }, label: { formatter: `Limit: ${limit} μg/kg` } });
+                }
+                const today = window.riskTodayMarker ? window.riskTodayMarker(rows, x) : null;
+                if (today) data.push(today);
+                return data.length ? { symbol: 'none', silent: true, data } : undefined;
+            })()
         }]
     }, { notMerge: false, lazyUpdate: true });
 

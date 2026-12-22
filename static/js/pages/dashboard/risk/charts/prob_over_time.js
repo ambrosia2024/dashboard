@@ -2,9 +2,11 @@
 
 window.renderProbChart = function (domId, rows, pairLabel = "") {
     const BRAND_BLUE = '#376EB5';
+    const xDates = rows.map(r => r.date);
+    const today = window.riskTodayMarker ? window.riskTodayMarker(rows, xDates) : null;
     function applyPinnedMarker(idx) {
-        // We draw a vertical dashed line at the pinned x (date).
-        const x = rows.map(r => r.date);
+        // We draw a vertical dashed line at the pinned x (date), next to the today marker.
+        const x = xDates;
         const markLine =
             (typeof idx === 'number') ? [{ xAxis: x[idx], lineStyle: { type: 'dashed', color: '#888', width: 1 }, label: { formatter: x[idx], position: 'insideEndTop' }}]
         : [];
@@ -12,7 +14,7 @@ window.renderProbChart = function (domId, rows, pairLabel = "") {
 
         // Ensure series[0] exists
         if (opt.series && opt.series[0]) {
-            opt.series[0].markLine = { symbol: 'none', data: markLine };
+            opt.series[0].markLine = { symbol: 'none', data: [today, ...markLine].filter(Boolean) };
             chart.setOption(opt, false, true);
         }
     }
@@ -84,7 +86,8 @@ window.renderProbChart = function (domId, rows, pairLabel = "") {
                 showSymbol: false,
                 smooth: true,
                 lineStyle: { width: 2, color: BRAND_BLUE },
-                itemStyle: { color: BRAND_BLUE }
+                itemStyle: { color: BRAND_BLUE },
+                markLine: today ? { symbol: 'none', silent: true, data: [today] } : undefined
             },
             {
                 name: 'Baseline',

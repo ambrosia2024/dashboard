@@ -42,7 +42,11 @@ window.renderCasesChart = function (domId, rows, pairLabel = "") {
                 showSymbol: false,
                 smooth: true,
                 lineStyle: { width: 2, color: BRAND_BLUE },
-                itemStyle: { color: BRAND_BLUE }
+                itemStyle: { color: BRAND_BLUE },
+                markLine: (function () {
+                    const today = window.riskTodayMarker ? window.riskTodayMarker(rows, x) : null;
+                    return today ? { symbol: 'none', silent: true, data: [today] } : undefined;
+                })()
             }
         ]
     }, { notMerge: false, lazyUpdate: true });

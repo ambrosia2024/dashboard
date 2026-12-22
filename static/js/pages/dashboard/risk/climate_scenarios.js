@@ -32,7 +32,7 @@
         const end = new Date(endISO);
         while (d <= end) {
             out.push(d.toISOString().slice(0, 10));
-            d.setMonth(d.getMonth() + 1);
+            d.setUTCMonth(d.getUTCMonth() + 1);  // UTC, like the stamp above
         }
         return out;
     }
