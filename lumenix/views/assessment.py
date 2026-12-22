@@ -143,7 +143,11 @@ class AssessmentCreateView(LoginRequiredMixin, TemplateView):
             "resolution": situation.resolution,
             "model_uuid": situation.model_uuid,
             "model_name": situation.model_name,
-            "situation_id": situation.id,
+            # Only an explicitly reopened situation (?situation=<id>, "Use
+            # settings") is edited in place. A form merely prefilled from the
+            # last-used one must save as a new situation, or ticking "Save"
+            # silently overwrites the previous one under a new name.
+            "situation_id": situation.id if sid else "",
             "save": "on" if sid else "",
         }
 

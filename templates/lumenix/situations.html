@@ -38,7 +38,11 @@
                     <details class="ws-menu">
                         <summary aria-label="More actions">⋮</summary>
                         <div class="ws-menu-body">
-                            <form method="post" action="{% url 'situation-rename' s.id %}" class="ws-menu-form">{% csrf_token %}<input type="text" name="name" value="{{ s.name }}" maxlength="120" minlength="2" required aria-label="New name"><button type="submit" class="ws-btn-link">Rename</button></form>
+                            {# Rename opens its own row: the name field used to sit beside the button, where the menu's full-width buttons squeezed it to an empty box. #}
+                            <details class="ws-menu-rename">
+                                <summary class="ws-btn-link">Rename</summary>
+                                <form method="post" action="{% url 'situation-rename' s.id %}" class="ws-menu-form">{% csrf_token %}<input type="text" name="name" value="{{ s.name }}" maxlength="120" minlength="2" required aria-label="New name"><button type="submit" class="ws-btn ws-btn-primary">Save</button></form>
+                            </details>
                             <form method="post" action="{% url 'situation-duplicate' s.id %}">{% csrf_token %}<button type="submit" class="ws-btn-link">Duplicate</button></form>
                             <form method="post" action="{% url 'situation-delete' s.id %}" onsubmit="return confirm('Delete “{{ s.name|escapejs }}”? Existing assessment results will remain.');">{% csrf_token %}<button type="submit" class="ws-btn-link is-danger">Delete</button></form>
                         </div>

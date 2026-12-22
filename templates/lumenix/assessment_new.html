@@ -483,7 +483,10 @@
         d.save = form.querySelector('input[name="save"]').checked;
         try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); } catch (e) { /* storage unavailable */ }
     }
-    function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
+    // Also cancel a pending write: submit fires blur/change first, and the
+    // 250 ms timer would otherwise store the just-submitted form as a draft
+    // that the next visit restores.
+    function clearDraft() { clearTimeout(draftTimer); try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
     var draftTimer = null;
     form.addEventListener("input", function () { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 250); });
     form.addEventListener("change", function () { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 250); });
