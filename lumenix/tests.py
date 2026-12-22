@@ -1162,3 +1162,145 @@ class AllauthRateLimitSettingsTests(SimpleTestCase):
         limits = dj_settings.ACCOUNT_RATE_LIMITS
         self.assertTrue(limits["login_failed"].endswith("5/5m/key"))
         self.assertIn("login", limits)
+
+
+# ---------------------------------------------------------------------------
+# Audit "should fix" items, December 2026.
+# ---------------------------------------------------------------------------
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
+class LoginChallengeOrderTests(TestCase):
+    """The bot checks run before the password is tried, so a wrong puzzle answer
+    never reveals whether the password itself was right."""
+
+    def _post(self, answer):
+        from django.contrib.sessions.middleware import SessionMiddleware
+        from lumenix.forms import SecureLoginForm
+
+        request = RequestFactory().post("/accounts/login/", REMOTE_ADDR="203.0.113.9")
+        SessionMiddleware(lambda r: None).process_request(request)
+        request.session["login_challenge"] = {"question": "2 + 2", "answer": 4}
+        data = {"login": "alice@example.org", "password": "correct-horse", "challenge_answer": answer}
+        return SecureLoginForm(data=data, request=request)
+
+    def test_wrong_answer_is_refused_before_the_password_is_checked(self):
+        from django.core.cache import cache
+        cache.clear()
+        # Threshold 0 means the challenge is always required.
+        with override_settings(LOGIN_CHALLENGE_IP_FAILURES=0), \
+                _patch("allauth.account.forms.LoginForm.clean") as upstream_clean:
+            form = self._post("5")
+            self.assertFalse(form.is_valid())
+        upstream_clean.assert_not_called()
+        self.assertIn("Security verification failed", str(form.errors))
+
+    def test_right_answer_lets_the_password_check_run(self):
+        from django.core.cache import cache
+        cache.clear()
+        with override_settings(LOGIN_CHALLENGE_IP_FAILURES=0), \
+                _patch("allauth.account.forms.LoginForm.clean", return_value={"login": "alice@example.org"}) as upstream_clean:
+            form = self._post("4")
+            form.is_valid()
+        upstream_clean.assert_called_once()
+
+
+class DerivedCacheMergeTests(TestCase):
+    """Two requests storing different derived datasets keep both."""
+
+    def test_parallel_stores_do_not_overwrite_each_other(self):
+        from lumenix.models import AssessmentRun
+        from lumenix.views.assessment import _cached_derived
+
+        user = get_user_model().objects.create_user("cache", password="x")
+        run = AssessmentRun.objects.create(
+            user=user, name="t", start_date=date(2000, 1, 1), end_date=date(2010, 12, 31), snapshot={},
+        )
+        other_request = AssessmentRun.objects.get(pk=run.pk)  # the same run as a parallel request sees it
+
+        self.assertEqual(_cached_derived(run, "seasonal", lambda: {"rows": [1]}), {"rows": [1]})
+        self.assertEqual(_cached_derived(other_request, "geographic", lambda: {"values": {}}), {"values": {}})
+
+        stored = AssessmentRun.objects.get(pk=run.pk).snapshot["derived"]
+        self.assertEqual(set(stored), {"seasonal", "geographic"})
+        # Already cached: compute must not run again.
+        self.assertEqual(_cached_derived(run, "seasonal", lambda: self.fail("recomputed")), {"rows": [1]})
+
+
+class AmbraRunContextTests(TestCase):
+    """The V2 Ambra context carries the user's view so the answer is role-adapted."""
+
+    def test_context_names_the_users_view_mode(self):
+        from lumenix.models import AssessmentRun, DashboardViewMode, UserProfile
+        from lumenix.views.ambra import _run_context
+
+        user = get_user_model().objects.create_user("ambra", password="x")
+        mode = DashboardViewMode.objects.create(code="producer", label="Producer View")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer", "dashboard_mode": mode})
+        run = AssessmentRun.objects.create(
+            user=user, name="t", start_date=date(2000, 1, 1), end_date=date(2010, 12, 31), snapshot={},
+        )
+        # As a request sees it: the signal that created the profile cached a
+        # pre-mode copy on this test's user object, which a fresh load drops.
+        context = _run_context(AssessmentRun.objects.get(pk=run.pk))
+        self.assertEqual(context["dashboard_view_code"], "producer")
+        self.assertEqual(context["dashboard_view_label"], "Producer View")
+
+    def test_context_survives_a_user_without_a_profile(self):
+        from lumenix.models import AssessmentRun, UserProfile
+        from lumenix.views.ambra import _run_context
+
+        user = get_user_model().objects.create_user("bare", password="x")
+        UserProfile.objects.filter(user=user).delete()
+        run = AssessmentRun.objects.create(
+            user=user, name="t", start_date=date(2000, 1, 1), end_date=date(2010, 12, 31), snapshot={},
+        )
+        self.assertEqual(_run_context(run)["dashboard_view_code"], "")
+
+
+class OutcomeSnapshotEmbeddingTests(TestCase):
+    """The snapshot reaches the page through json_script, never as raw JSON in a script tag."""
+
+    def test_snapshot_is_embedded_safely(self):
+        from lumenix.models import AssessmentRun, UserProfile
+
+        user = get_user_model().objects.create_user("embed", password="x", first_name="E", last_name="M")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+        run = AssessmentRun.objects.create(
+            user=user, name="t", nuts2_code="ZZ00", start_date=date(2000, 1, 1), end_date=date(2050, 12, 31),
+            run_status="no_data",
+            snapshot={"provenance": {"model_title": "</script><script>alert(1)</script>"}},
+        )
+        self.client.force_login(user)
+        response = self.client.get(reverse("assessment-outcome", args=[run.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="run-snapshot"')
+        self.assertNotContains(response, "</script><script>alert(1)")
+
+
+class SyncLookupOnceTests(TestCase):
+    """The evaluation window is looked up once per spec, not once per stored day."""
+
+    def test_t_eval_is_read_once(self):
+        from lumenix.models import PathogenQuerySpec
+        from lumenix.services import pathogen_query
+
+        spec = PathogenQuerySpec.objects.create(
+            name="s", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+            start_date=date(2000, 1, 1), end_date=date(2000, 1, 3),
+        )
+        curve = [[0, 4.0], [24, 5.0], [48, 6.0], [72, 6.5]]
+        payload = {
+            "request": {"plant": "lettuce", "pathogen": "salmonella", "nutsCode": "ZZ99"},
+            "provenance": {"model_id": "m", "model_title": "Model", "variable_name": "T", "fetched_at": 1},
+            "results": [{"time": f"2000-01-0{d}", "outcome": curve, "variable": 10.0} for d in (1, 2, 3)],
+        }
+        with _patch.object(pathogen_query, "fetch_pathogen_concentration", return_value=payload), \
+                _patch.object(pathogen_query, "_t_eval_hours", return_value=48.0) as t_eval, \
+                _patch.object(pathogen_query.time, "sleep"):
+            result = pathogen_query.sync_pathogen_query_spec(spec)
+
+        self.assertEqual(result["created"], 3)
+        self.assertEqual(t_eval.call_count, 1)
+        spec.refresh_from_db()
+        self.assertIsNotNone(spec.last_synced_at)

@@ -31,7 +31,10 @@ python manage.py collectstatic --noinput
 
 if [ "$RUNNING_IN_DOCKER" = "true" ]; then
   echo "Starting Gunicorn..."
-  exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 4 --threads 4
+  # 16 threads per worker: an Ambra answer holds a thread for 10-30 s while it
+  # streams, and with 4x4 slots sixteen simultaneous questions froze every
+  # other page. Threads mostly wait on the network, so they are cheap.
+  exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 4 --threads 16
 else
     echo "Running in development mode..."
     exec python manage.py runserver 0.0.0.0:8000

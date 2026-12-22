@@ -27,8 +27,6 @@ if RUNNING_IN_DOCKER:
 else:
     _load_env_file(BASE_DIR / ".env.local", override=True)
 
-from decouple import config, UndefinedValueError
-
 from celery.schedules import crontab
 
 # SECURITY WARNING: keep the secret key used in production secret!

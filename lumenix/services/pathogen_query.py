@@ -118,42 +118,6 @@ def fetch_pathogen_concentration(payload: dict) -> dict:
     return response.json()
 
 
-def normalize_pathogen_response(data: dict) -> dict:
-    request_meta = data.get("request") or {}
-    provenance = data.get("provenance") or {}
-    rows = []
-
-    for item in data.get("results") or []:
-        outcome = item.get("outcome") or []
-        final_pair = outcome[-1] if outcome else [None, None]
-        pathogen_model_value = final_pair[1] if len(final_pair) > 1 else None
-
-        date_value = (item.get("time") or item.get("period") or "")[:10]
-        rows.append(
-            {
-                "date": date_value,
-                "crop": request_meta.get("plant") or "",
-                "pathogen": request_meta.get("pathogen") or "",
-                "pathogen_model_value": pathogen_model_value,
-                "pathogen_model_unit": "model output",
-                "temperature_c": item.get("variable"),
-                "humidity_pct": None,
-                "event": "none",
-                "source": "scio_api",
-                "nuts_code": item.get("nuts_code") or request_meta.get("nutsCode") or "",
-                "time": item.get("time"),
-                "period": item.get("period"),
-                "outcome": outcome,
-            }
-        )
-
-    return {
-        "request": request_meta,
-        "provenance": provenance,
-        "rows": rows,
-    }
-
-
 def _parse_observed_on(item: dict) -> date | None:
     raw = (item.get("time") or item.get("period") or "").strip()
     if not raw:
@@ -187,6 +151,7 @@ def sync_pathogen_query_spec(spec: PathogenQuerySpec) -> dict:
     successful_chunks = 0
     consecutive_failures = 0
     model_missing = False
+    t_eval_hours = _t_eval_hours(spec)  # one lookup per spec, not one per stored day
     chunks = _chunk_date_range(spec.start_date, spec.end_date)
     logger.info(
         "Starting pathogen sync for spec=%s name=%s chunks=%s range=%s..%s",
@@ -321,7 +286,7 @@ def sync_pathogen_query_spec(spec: PathogenQuerySpec) -> dict:
                     "pathogen_model_value": pathogen_model_value,
                     # Exact, from the curve in hand; the backfill only covers
                     # rows synced before this field existed.
-                    "growth_potential_auc": curve_auc(outcome, _t_eval_hours(spec)),
+                    "growth_potential_auc": curve_auc(outcome, t_eval_hours),
                     "temperature_c": item.get("variable"),
                     "provenance_model_id": provenance.get("model_id") or "",
                     "provenance_model_title": provenance.get("model_title") or "",

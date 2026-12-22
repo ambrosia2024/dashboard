@@ -16,12 +16,9 @@ def fetch_models() -> dict:
 
 
 @transaction.atomic
-def sync_models(reset: bool = False) -> dict:
+def sync_models() -> dict:
     data = fetch_models()
     rows = data.get("models", []) or []
-
-    if reset:
-        ScioModel.objects.all().delete()
 
     # The API can return repeated ids; keep the last occurrence per id.
     deduped_by_id = {}

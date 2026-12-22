@@ -26,7 +26,13 @@ def _run_context(run):
     series = (snap.get("series") or [])[:500]
     stats = snap.get("stats") or {}
     scale = run.get_resolution_display().lower()
+    # The role-adapted framing in chart_ai reads these two keys; the view mode
+    # follows the user's self-declared role (see PreferencesView).
+    profile = getattr(run.user, "profile", None)
+    mode = getattr(profile, "dashboard_mode", None) if profile else None
     return {
+        "dashboard_view_code": mode.code if mode else "",
+        "dashboard_view_label": mode.label if mode else "",
         "assessment": run.run_code,
         "name": run.name,
         "crop": run.crop_label,

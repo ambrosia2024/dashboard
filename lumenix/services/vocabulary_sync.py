@@ -58,10 +58,13 @@ def fetch_vocabulary(vocab_id: str) -> dict:
     return r.json()
 
 @transaction.atomic
-def sync_vocabulary(vocab_id: str, reset: bool = False) -> dict:
+def sync_vocabulary(vocab_id: str) -> dict:
     """
     Upsert schemes and concepts for a given vocabulary ('plants' or 'pathogens').
-    Creates ConceptHistory rows only for created/updated items.
+    Creates ConceptHistory rows only for created/updated items; concepts that
+    disappear upstream are soft-deleted, never removed. (A hard reset used to
+    exist here: it re-created every concept with a new id, which detached every
+    saved situation and assessment run from its crop and hazard.)
     Returns simple counts.
     """
     data = fetch_vocabulary(vocab_id)
@@ -72,12 +75,6 @@ def sync_vocabulary(vocab_id: str, reset: bool = False) -> dict:
         vocab.status = 1
         vocab.deleted_at = None
         vocab.save(update_fields=["status", "deleted_at"])
-
-    if reset:
-        # delete concepts and their history for this vocab
-        ConceptHistory.objects.filter(concept__vocabulary_id=vocab_id).delete()
-        Concept.objects.filter(vocabulary_id=vocab_id).delete()
-        Scheme.objects.filter(vocabulary_id=vocab_id).delete()
 
     # 1) Upsert schemes and pre-build scheme map
     scheme_map = {}

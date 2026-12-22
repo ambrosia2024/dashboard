@@ -288,10 +288,21 @@
     </div>
 </div>
 
+{{ snapshot|json_script:"run-snapshot" }}
 <script>
 (function () {
     var $ = function (id) { return document.getElementById(id); };
-    var snap = {{ snapshot_json|safe }};
+    var snap = JSON.parse(document.getElementById("run-snapshot").textContent);
+    // Replace a chart's loading placeholder with a plain-text message.
+    function wsChartMessage(el, text) {
+        if (!el) { return; }
+        el.classList.remove("is-loading");
+        el.innerHTML = "";
+        var note = document.createElement("div");
+        note.className = "ws-chart-loading";
+        note.textContent = text;
+        el.appendChild(note);
+    }
     var series = snap.series || [];
     var unit = snap.unit || "model output";
     var BLUE = "#376EB5";
@@ -515,7 +526,15 @@
             fetch(url, { headers: { Accept: "application/json" } })
                 .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
                 .then(function (res) {
-                    if (!res.ok) { msg.textContent = res.d.error || "The comparison could not be computed."; return; }
+                    if (!res.ok) {
+                        // A run shorter than two climate windows lands here on every
+                        // visit: both cards must say why, not spin forever.
+                        var reason = res.d.error || "The comparison could not be computed.";
+                        msg.textContent = reason;
+                        wsChartMessage(el, reason);
+                        if (window.wsRegionalChangeUnavailable) { window.wsRegionalChangeUnavailable(reason); }
+                        return;
+                    }
                     render(res.d);
                     // Isolated: the delta map reports its own failures, and a
                     // throw there must not land in this chart's catch and wipe it.
@@ -574,7 +593,7 @@
         }).catch(function () { var el2 = document.getElementById("chart-seasonal"); if (el2) { el2.classList.remove("is-loading"); el2.innerHTML = '<div class="ws-chart-loading">The seasonal heatmap could not be loaded.</div>'; } });
 
     // ---- NUTS geometry, shared by both maps -------------------------------
-    var NUTS_FC = fetch("/static/data/nuts/NUTS_RG_20M_2024_4326.geojson", { headers: { Accept: "application/json" } })
+    var NUTS_FC = fetch("/static/data/nuts/nuts_rg_20m_2024_4326.json", { headers: { Accept: "application/json" } })
         .then(function (r) { return r.json(); });
 
     // ---- projected regional change (delta map) ----------------------------
@@ -652,6 +671,11 @@
                   ". " + rising + " of " + deltas.length + " regions become more favourable for this pathogen."
                 : rising + " of " + deltas.length + " regions become more favourable for this pathogen.";
         }
+
+        // The comparison chart owns the windows; when it has none, this card says so too.
+        window.wsRegionalChangeUnavailable = function (reason) {
+            if (!map) { wsChartMessage(el, reason); }
+        };
 
         // Called by the comparison chart so both cards always show the same windows.
         window.wsRegionalChange = function (baseline, future) {
@@ -744,7 +768,7 @@
             if (el3.classList.contains("is-expanded")) { armScroll(); }
             else { map.scrollWheelZoom.disable(); el3.classList.remove("is-scroll-armed"); }
         });
-    }).catch(function () {});
+    }).catch(function () { wsChartMessage(document.getElementById("chart-geo"), "The regional map could not be loaded."); });
 
     // ---- plain-language tips on the evidence panel ------------------------
     document.querySelectorAll(".ws-info-btn").forEach(function (btn) {

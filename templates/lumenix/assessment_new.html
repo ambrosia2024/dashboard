@@ -267,7 +267,7 @@
     }
     function nutsFeatures() {
         if (!nutsPromise) {
-            nutsPromise = fetch("/static/data/nuts/NUTS_RG_03M_2024_4326.geojson", { headers: { Accept: "application/json" } })
+            nutsPromise = fetch("/static/data/nuts/nuts2_rg_03m_2024_4326.json", { headers: { Accept: "application/json" } })
                 .then(function (r) { if (!r.ok) throw new Error("NUTS fetch failed"); return r.json(); })
                 .then(function (fc) { return (fc.features || []).filter(function (f) { return String(f.properties && f.properties.LEVL_CODE) === "2"; }); });
         }
@@ -377,10 +377,10 @@
                 } else {
                     avail.className = "ws-availability is-error";
                     avail.textContent = "The data service is unavailable. Your inputs are kept.";
-                    constrainDates(null, null);
+                    setTimeframeEnabled(false, true);
                 }
             })
-            .catch(function () { if (seq === availSeq) { avail.className = "ws-availability is-error"; avail.textContent = "The data service is unavailable. Your inputs are kept."; constrainDates(null, null); } });
+            .catch(function () { if (seq === availSeq) { avail.className = "ws-availability is-error"; avail.textContent = "The data service is unavailable. Your inputs are kept."; setTimeframeEnabled(false, true); } });
     }
     crop.addEventListener("change", checkAvailability);
     hazard.addEventListener("change", checkAvailability);
@@ -389,12 +389,15 @@
     // data the timeframe and Review request stay disabled.
     function isISO(v) { return /^\d{4}-\d{2}-\d{2}$/.test(v || ""); }
     var submitBtn = $("f-submit"), stepTime = $("step-timeframe"), resolution = $("f-resolution");
-    function setTimeframeEnabled(enabled) {
+    // keepValues: disable the fields but leave the typed dates in place, for a
+    // transient error where "Your inputs are kept" must stay true.
+    function setTimeframeEnabled(enabled, keepValues) {
         [start, end, resolution].forEach(function (el) { el.disabled = !enabled; });
         stepTime.classList.toggle("is-disabled", !enabled);
         submitBtn.disabled = !enabled;
         submitBtn.title = enabled ? "" : "Choose a location, crop and hazard with available data first.";
-        if (!enabled) { start.value = ""; end.value = ""; updateSummary(); }
+        if (!enabled && !keepValues) { start.value = ""; end.value = ""; }
+        updateSummary();
     }
     var modelSel = $("f-model"), modelName = $("f-model-name");
     function syncModelSummary() {
@@ -443,6 +446,10 @@
             return;
         }
         clearDraft();
+        // One run per click: the snapshot takes a moment to build, and a
+        // second click would create a second run.
+        submitBtn.disabled = true;
+        submitBtn.textContent = submitBtn.dataset.pending || "Running…";
         try {
             var set = function (k, v) { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); };
             set("lx_selected_location", loc.value.trim());
@@ -457,6 +464,12 @@
             set("risk_filter_start", start.value);
             set("risk_filter_end", end.value);
         } catch (e) { /* storage unavailable; the server still validates the request */ }
+    });
+
+    // Back/forward cache restores the page with the button still disabled.
+    var submitLabel = submitBtn.textContent;
+    window.addEventListener("pageshow", function (ev) {
+        if (ev.persisted) { submitBtn.textContent = submitLabel; submitBtn.disabled = stepTime.classList.contains("is-disabled"); }
     });
 
     // ---- unsaved draft in this browser --------------------------------

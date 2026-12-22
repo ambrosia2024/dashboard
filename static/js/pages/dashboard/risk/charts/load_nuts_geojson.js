@@ -12,7 +12,9 @@
 //   intensity, or dynamically scaling the map's heat layer.
 
 (function () {
-    const src = "/static/data/nuts/NUTS_RG_03M_2024_4326.geojson";
+    // Level-2 regions only, cut from the 03M GISCO file: the same boundaries at a
+    // quarter of the size. Nothing here reads the other levels.
+    const src = "/static/data/nuts/nuts2_rg_03m_2024_4326.json";
 
     // simple seasonal dummy used for now (peak late summer/autumn)
     function seasonal(base, month, noise = 0.25) {
@@ -97,7 +99,12 @@
         });
     };
 
-    // Initial load: read from the DOM if present, else default to NL
-    const initialCountry = (document.getElementById('rm-country')?.value || 'NL').toUpperCase();
-    window.RISK_GEOJSON_READY = window.loadRiskGeoForCountry(initialCountry);
+    // Initial load, only on pages that show the map: this bundle is shared by
+    // every chart page, and the others must not download the regions for nothing.
+    if (document.getElementById('riskMap')) {
+        const initialCountry = (document.getElementById('rm-country')?.value || 'NL').toUpperCase();
+        window.RISK_GEOJSON_READY = window.loadRiskGeoForCountry(initialCountry);
+    } else {
+        window.RISK_GEOJSON_READY = Promise.resolve({ type: "FeatureCollection", features: [] });
+    }
 })();
