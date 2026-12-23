@@ -153,7 +153,7 @@
                 </div>
                 <div id="tip-curve" class="ws-tip" hidden>
                     <p>The line is the model: growth starts above <span class="gm-tmin">{{ index.t_min }}</span> °C, is fastest at <span class="gm-topt">{{ index.t_opt }}</span> °C and stops at <span class="gm-tmax">{{ index.t_max }}</span> °C.</p>
-                    <p>The shading under the line groups the growth rate into four bands: negligible (below 0.1 of the fastest), slow (0.1 to 0.4), moderate (0.4 to 0.7) and fast (0.7 and above). The temperatures each band covers are listed under the chart; they follow this model's own thresholds, so they differ per pathogen.</p>
+                    <p>The background colour is the band the growth rate falls in at that temperature: negligible below 0.1 of the fastest, slow 0.1 to 0.4, moderate 0.4 to 0.7, and fast 0.7 and above. The temperatures are listed under the chart; they follow this model's own thresholds, so they differ per pathogen, and they repeat in reverse on the hot side as growth falls back to nothing.</p>
                     <p>Each dot is one region in the current frame, at its mean temperature and its mean growth rate. With a day step every dot sits on the line. With longer steps dots can sit off it, mostly above it in cool months: a few warm days add growth that the average temperature hides.</p>
                 </div>
                 <div id="gm-curve" class="ws-chart ws-chart--sm"></div>
@@ -462,31 +462,39 @@
     var curve = echarts.init($("gm-curve"));
     window.addEventListener("resize", function () { curve.resize(); });
 
-    // Growth-rate bands under the curve. The thresholds are on μ/μopt, not on
-    // temperature, so the four bands mean the same thing for every pathogen and
-    // follow each model's own cardinal temperatures.
+    // Growth-rate bands. The thresholds are on μ/μopt, so the four bands mean
+    // the same thing for every pathogen; the temperatures they fall at are
+    // solved from each model's own cardinal values and arrive as ix.bands.
+    // Four bands means three thresholds: GROWTH_BAND_THRESHOLDS must match.
     var BANDS = [
-        { name: "Negligible", lt: 0.1, color: "#22c55e" },
-        { name: "Slow", gte: 0.1, lt: 0.4, color: "#eab308" },
-        { name: "Moderate", gte: 0.4, lt: 0.7, color: "#f97316" },
-        { name: "Fast", gte: 0.7, color: "#dc2626" }
+        { name: "Negligible", color: "#22c55e" },
+        { name: "Slow", color: "#eab308" },
+        { name: "Moderate", color: "#f97316" },
+        { name: "Fast", color: "#dc2626" }
     ];
 
+    function deg(t) { return Math.round(t) + " °C"; }
+
+    // Vertical zones, so the colour and the legend mean the same thing: one
+    // band per temperature. They mirror on the hot side as growth falls away.
+    function bandZones(ix) {
+        var e = ix.bands || [], out = [], i;
+        if (!e.length) { return out; }
+        out.push([-10, e[0].rising, BANDS[0].color]);
+        for (i = 1; i < e.length; i++) { out.push([e[i - 1].rising, e[i].rising, BANDS[i].color]); }
+        out.push([e[e.length - 1].rising, e[e.length - 1].falling, BANDS[e.length].color]);
+        for (i = e.length - 1; i > 0; i--) { out.push([e[i].falling, e[i - 1].falling, BANDS[i].color]); }
+        out.push([e[0].falling, 50, BANDS[0].color]);
+        return out;
+    }
+
     function bandLegend(ix) {
-        // Temperatures at which μ first reaches, and last holds, each threshold.
-        function span(th) {
-            var on = ix.curve.filter(function (p) { return p[1] >= th; });
-            return on.length ? [on[0][0], on[on.length - 1][0]] : null;
-        }
-        var slow = span(0.1), moderate = span(0.4), fast = span(0.7), deg = function (t) { return Math.round(t) + " °C"; };
-        var items = [
-            [BANDS[0], slow ? "below " + deg(slow[0]) : "everywhere"],
-            [BANDS[1], slow && moderate ? deg(slow[0]) + " – " + deg(moderate[0]) : "—"],
-            [BANDS[2], moderate && fast ? deg(moderate[0]) + " – " + deg(fast[0]) : "—"],
-            [BANDS[3], fast ? deg(fast[0]) + " – " + deg(fast[1]) : "—"]
-        ];
-        var el = $("gm-bands");
+        var e = ix.bands || [], el = $("gm-bands"), items = [], i;
         el.innerHTML = "";
+        if (!e.length) { return; }
+        items.push([BANDS[0], "below " + deg(e[0].rising)]);
+        for (i = 1; i < e.length; i++) { items.push([BANDS[i], deg(e[i - 1].rising) + " – " + deg(e[i].rising)]); }
+        items.push([BANDS[e.length], deg(e[e.length - 1].rising) + " – " + deg(e[e.length - 1].falling)]);
         items.forEach(function (it) {
             var span = document.createElement("span"), swatch = document.createElement("i");
             swatch.style.background = it[0].color;
@@ -494,12 +502,10 @@
             span.appendChild(document.createTextNode(it[0].name + " " + it[1]));
             el.appendChild(span);
         });
-        if (fast) {
-            var note = document.createElement("span");
-            note.className = "ws-gm-bands-note";
-            note.textContent = "Above " + deg(fast[1]) + " the bands run back down to nothing at " + ix.t_max + " °C.";
-            el.appendChild(note);
-        }
+        var note = document.createElement("span");
+        note.className = "ws-gm-bands-note";
+        note.textContent = "The same bands run back down between " + deg(e[e.length - 1].falling) + " and " + ix.t_max + " °C, where it turns too hot for growth.";
+        el.appendChild(note);
     }
 
     function drawCurve(ix) {
@@ -509,9 +515,6 @@
             animation: false,
             grid: { left: 44, right: 14, top: 58, bottom: 44 },
             legend: { top: 0, right: 0, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 11 }, data: ["Model (EFSA parameters)", "Regions (data temperatures)"] },
-            // Colours the shaded series by the μ value of each point (dimension 1).
-            visualMap: { type: "piecewise", show: false, dimension: 1, seriesIndex: 0,
-                         pieces: BANDS.map(function (b) { var piece = { color: b.color }; if (b.gte != null) { piece.gte = b.gte; } if (b.lt != null) { piece.lt = b.lt; } return piece; }) },
             tooltip: { trigger: "item", formatter: function (p) {
                 if (p.seriesIndex === 1) { return "μ(" + p.data[0] + " °C) = " + p.data[1].toFixed(2); }
                 return "<strong>" + (names[p.data[2]] || p.data[2]) + "</strong><br>" + p.data[0].toFixed(1) + " °C · μ " + p.data[1].toFixed(2);
@@ -520,7 +523,8 @@
                      axisLabel: { color: MUTED }, splitLine: { lineStyle: { color: "#eef2f7" } } },
             yAxis: { type: "value", min: 0, max: 1, name: "μ / μopt", nameTextStyle: { color: MUTED }, axisLabel: { color: MUTED }, splitLine: { lineStyle: { color: "#eef2f7" } } },
             series: [
-                { name: "Growth bands", type: "line", data: ix.curve, showSymbol: false, silent: true, lineStyle: { width: 0 }, areaStyle: { opacity: 0.26 }, tooltip: { show: false }, z: 1 },
+                { name: "Growth zones", type: "line", data: ix.curve, showSymbol: false, silent: true, lineStyle: { width: 0 }, tooltip: { show: false }, z: 1,
+                  markArea: { silent: true, label: { show: false }, data: bandZones(ix).map(function (z) { return [{ xAxis: z[0], itemStyle: { color: z[2], opacity: 0.18 } }, { xAxis: z[1] }]; }) } },
                 { name: "Model (EFSA parameters)", type: "line", data: ix.curve, showSymbol: false, lineStyle: { width: 2, color: INK }, itemStyle: { color: INK }, z: 2,
                   markLine: { silent: true, symbol: "none", lineStyle: { type: "dashed", color: "#94a3b8", width: 1 },
                               label: { color: MUTED, fontSize: 10, formatter: function (p) { return p.name; } },
