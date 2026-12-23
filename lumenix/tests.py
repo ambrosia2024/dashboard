@@ -239,7 +239,7 @@ class GrowthComparisonEndpointTests(TestCase):
 
 from datetime import timedelta
 
-from lumenix.services.cardinal_growth import INDICES, mu, response_curve
+from lumenix.services.cardinal_growth import INDICES, band_edges, index_payload, mu, response_curve
 
 
 class CardinalModelMathTests(SimpleTestCase):
@@ -275,6 +275,32 @@ class CardinalModelMathTests(SimpleTestCase):
         self.assertEqual(curve[0], [-10.0, 0.0])
         self.assertEqual(curve[-1], [50.0, 0.0])
         self.assertIn([36.0, 1.0], curve)
+
+    def test_band_edges_solve_the_threshold_crossings(self):
+        edges = band_edges(self.ecoli)
+        self.assertEqual([edge["threshold"] for edge in edges], [0.1, 0.4, 0.7])
+        for edge in edges:
+            self.assertAlmostEqual(mu(edge["rising"], self.ecoli), edge["threshold"], places=2)
+            self.assertAlmostEqual(mu(edge["falling"], self.ecoli), edge["threshold"], places=2)
+            self.assertLess(edge["rising"], self.ecoli.t_opt)
+            self.assertGreater(edge["falling"], self.ecoli.t_opt)
+        rising = [edge["rising"] for edge in edges]
+        falling = [edge["falling"] for edge in edges]
+        self.assertEqual(rising, sorted(rising), "bands follow one another up to the optimum")
+        self.assertEqual(falling, sorted(falling, reverse=True), "and mirror on the way back down")
+
+    def test_band_edges_are_sharper_than_the_sampled_curve(self):
+        # The drawn zone edges need the real crossing: the half-degree sample
+        # first reaches 0.1 at 13.5 C, which the legend used to round up to 14.
+        edge = band_edges(self.ecoli)[0]["rising"]
+        sampled = next(t for t, value in response_curve(self.ecoli) if value >= 0.1)
+        self.assertLess(edge, sampled)
+        self.assertEqual(round(edge), 13)
+
+    def test_index_payload_carries_the_bands_for_the_curve_panel(self):
+        payload = index_payload(self.ecoli)
+        self.assertEqual(payload["bands"], band_edges(self.ecoli))
+        self.assertEqual(payload["t_max"], self.ecoli.t_max)
 
 
 class CardinalGrowthDataTests(TestCase):

@@ -87,6 +87,44 @@ def mu(temperature, index):
     return max(0.0, (t - lo) ** 2 * (t - hi) / denominator)
 
 
+# Growth-rate bands drawn under the response curve. The thresholds are on
+# mu/mu_opt, so a band means the same thing for every pathogen; the
+# temperatures it covers are solved per index from its own cardinal values.
+# Four bands on the page, so three thresholds: BANDS in the template must match.
+GROWTH_BAND_THRESHOLDS = (0.1, 0.4, 0.7)
+
+
+def band_edges(index, thresholds=GROWTH_BAND_THRESHOLDS):
+    """
+    [{"threshold", "rising", "falling"}] per threshold: the temperatures where
+    mu crosses it on the way up and on the way back down. Solved by bisection
+    rather than read off the sampled curve, because the band edges are drawn
+    and a half-degree sample can sit a degree away from the true crossing.
+    """
+
+    def crossing(threshold, outer, inner):
+        # mu is monotonic between a cardinal temperature and the optimum.
+        below = outer
+        for _ in range(60):
+            middle = (below + inner) / 2
+            if mu(middle, index) < threshold:
+                below = middle
+            else:
+                inner = middle
+        return round((below + inner) / 2, 2)
+
+    edges = []
+    for threshold in thresholds:
+        if not 0 < threshold < mu(index.t_opt, index):
+            continue
+        edges.append({
+            "threshold": threshold,
+            "rising": crossing(threshold, index.t_min, index.t_opt),
+            "falling": crossing(threshold, index.t_max, index.t_opt),
+        })
+    return edges
+
+
 def response_curve(index, low=-10.0, high=50.0, step=0.5):
     """[[T, mu]] sampled across the plotted temperature range, for the curve panel."""
     points = []
@@ -128,7 +166,7 @@ def _params(index, **extra):
 
 
 def index_payload(index):
-    return {**asdict(index), "curve": response_curve(index)}
+    return {**asdict(index), "curve": response_curve(index), "bands": band_edges(index)}
 
 
 # ---- coverage ---------------------------------------------------------------
