@@ -221,8 +221,8 @@
 /* Workspace overview */
 .ws-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 320px;
-    gap: 36px;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 40px;
     align-items: start;
 }
 .ws-panel { margin-bottom: 30px; }
@@ -352,8 +352,8 @@
 }
 .ws-situation strong { font-size: 16px; font-weight: 600; color: var(--ws-ink); }
 .ws-situation-meta { font-size: 14px; color: var(--ws-muted); }
-.ws-situation-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
-.ws-situation-foot small { font-size: 12px; color: var(--ws-faint); }
+.ws-situation-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; margin-top: 10px; }
+.ws-situation-foot small { font-size: 12px; color: var(--ws-faint); white-space: nowrap; }
 .ws-situation-foot a { font-size: 14px; font-weight: 600; }
 
 /* --- Assessment form (design 03) ---------------------------------------- */
@@ -499,6 +499,9 @@
 .ws-table td { padding: 12px 16px; border-bottom: 1px solid var(--ws-border); vertical-align: top; color: var(--ws-ink); }
 .ws-table tr:last-child td { border-bottom: 0; }
 .ws-table td small { color: var(--ws-muted); }
+.ws-table col.is-date { width: 150px; }
+.ws-table col.is-status { width: 160px; }
+.ws-table col.is-action { width: 90px; }
 .ws-table-action { text-align: right; }
 .ws-table-action a { font-weight: 600; }
 .ws-status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 100px; font-size: 12px; font-weight: 600; }

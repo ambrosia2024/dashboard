@@ -1,5 +1,5 @@
 {% extends 'lumenix/base/base.html' %}
-{% load static %}
+{% load static workspace_extras %}
 
 {% block title %}Saved situations{% endblock title %}
 
@@ -30,7 +30,7 @@
                 <div class="ws-situation-body">
                     <strong>{{ s.name }}</strong>
                     <small>{{ s.crop_label }} · {{ s.hazard_label }} · {{ s.nuts2_name|default:s.nuts2_code }} · {{ s.start_date|date:"M Y" }} – {{ s.end_date|date:"M Y" }} · {{ s.get_resolution_display }}{% if s.model_name %} · {{ s.model_name }}{% endif %}</small>
-                    <small class="ws-faint">{% if s.last_used_at %}Last used {{ s.last_used_at|timesince }} ago{% else %}Saved {{ s.updated_at|timesince }} ago{% endif %}</small>
+                    <small class="ws-faint">{% if s.last_used_at %}Last used {{ s.last_used_at|ago }}{% else %}Saved {{ s.updated_at|ago }}{% endif %}</small>
                 </div>
                 <div class="ws-situation-actions">
                     <a href="{% url 'assessment-new' %}?situation={{ s.id }}" class="ws-btn ws-btn-primary" style="height:36px;padding:0 14px;">Use settings</a>
