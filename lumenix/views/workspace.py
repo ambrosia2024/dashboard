@@ -137,7 +137,7 @@ class WorkspaceView(LoginRequiredMixin, TemplateView):
             # Not implemented yet: both lists are intentionally empty so the
             # page shows the handoff's empty states rather than sample data.
             "saved_situations": SavedSituation.active_objects.filter(user=self.request.user).select_related("crop", "hazard")[:6],
-            "recent_requests": AssessmentRun.active_objects.filter(user=self.request.user)[:8],
+            "recent_requests": AssessmentRun.active_objects.filter(user=self.request.user).defer("snapshot")[:8],
             "explorations": [
                 {
                     "title": "Explore climate history",

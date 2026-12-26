@@ -1712,6 +1712,10 @@ class AssessmentRunAdmin(admin.ModelAdmin):
     raw_id_fields = ("crop", "hazard", "situation", "parent_run")
     readonly_fields = ("snapshot", "created_at", "updated_at")
 
+    def get_queryset(self, request):
+        # The list shows up to 100 runs; none of them needs its chart points there.
+        return super().get_queryset(request).defer("snapshot")
+
 
 @admin.register(UserEvent)
 class UserEventAdmin(admin.ModelAdmin):

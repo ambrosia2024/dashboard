@@ -849,6 +849,7 @@
         var live = { role: "ambra", content: "…" }; messages.push(live); renderThread();
         try {
             var resp = await fetch(URL_ASK, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRFToken": csrf }, body: JSON.stringify({ question: question }) });
+            if (resp.status === 429) { live.content = await resp.text(); return; }  // over the question limit; finally renders it
             if (!resp.ok || !resp.body) { live.content = "Ambra is unavailable for this request. You can keep using and exporting the assessment."; renderThread(); return; }
             var reader = resp.body.getReader(), dec = new TextDecoder(), text = "";
             while (true) { var c = await reader.read(); if (c.done) break; text += dec.decode(c.value, { stream: true }); live.content = text; renderThread(); }

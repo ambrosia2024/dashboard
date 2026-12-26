@@ -113,8 +113,18 @@ from django.test import TestCase
 from django.urls import reverse
 
 
+# The default file cache outlives a test run, so tests that count or cache use this one.
+LOCMEM_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "audit-tests"}}
+
+
+@override_settings(CACHES=LOCMEM_CACHE)
 class GrowthComparisonEndpointTests(TestCase):
     """The baseline-versus-future endpoint, on synthetic records with known AUC."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
 
     @classmethod
     def setUpTestData(cls):
@@ -193,6 +203,43 @@ class GrowthComparisonEndpointTests(TestCase):
         self.assertEqual(data["values"]["ZZ99"]["delta"], 20.0)
         self.assertEqual(data["values"]["ZZ88"]["delta"], 20.0)
         self.assertEqual(data["values"]["ZZ99"]["delta_temperature_c"], 3.0)
+
+    def _regional_change(self, run, **params):
+        self.client.force_login(run.user)
+        return self.client.get(reverse("assessment-regional-change", args=[run.id]), params).json()
+
+    def test_same_map_is_calculated_once_for_everybody(self):
+        from lumenix.models import AssessmentRun, PathogenQuerySpec, UserProfile
+        from lumenix.services.assessment import regional_change
+
+        neighbour = get_user_model().objects.create_user("neighbour", password="x", first_name="N", last_name="B")
+        UserProfile.objects.update_or_create(user=neighbour, defaults={"role": "farmer"})
+        mine, theirs = self.assessment, AssessmentRun.objects.get(pk=self.assessment.pk)
+        theirs.pk, theirs.user = None, neighbour
+        theirs.save()
+        self.client.force_login(neighbour)
+
+        with _patch("lumenix.views.assessment.regional_change", side_effect=regional_change) as heavy:
+            first, second = self._regional_change(mine), self._regional_change(theirs)
+            self.assertEqual(first["values"], second["values"])
+            self.assertEqual(heavy.call_count, 1)
+
+            # Newly loaded data must not wait for the shared copy to expire.
+            PathogenQuerySpec.objects.create(
+                name="s", plant="lettuce", pathogen="salmonella", nuts_code="ZZ99",
+                start_date=date(2006, 1, 1), end_date=date(2025, 12, 31), last_synced_at=timezone.now(),
+            )
+            theirs.snapshot = {}
+            theirs.save()
+            self._regional_change(theirs)
+            self.assertEqual(heavy.call_count, 2)
+
+    def test_only_the_default_windows_are_stored_in_the_run(self):
+        self._regional_change(self.assessment)
+        custom = self._regional_change(self.assessment, base_start="2006", base_end="2012", future_start="2013", future_end="2025")
+        self.assertEqual(custom["baseline"], {"start": 2006, "end": 2012})
+        self.assessment.refresh_from_db()
+        self.assertEqual(list(self.assessment.snapshot["derived"]), ["regional_change:2006-2015:2016-2025"])
 
     def test_relative_change_floor_suppresses_tiny_baselines(self):
         """A near-zero baseline must not report a vast percentage change."""
@@ -898,7 +945,6 @@ from django.contrib.auth.models import Permission
 from django.test import RequestFactory
 from django.utils import timezone
 
-LOCMEM_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "audit-tests"}}
 
 
 def _staff_user(username, *perm_codenames):
@@ -1305,6 +1351,47 @@ class DerivedCacheMergeTests(TestCase):
         self.assertEqual(_cached_derived(run, "seasonal", lambda: self.fail("recomputed")), {"rows": [1]})
 
 
+@override_settings(CACHES=LOCMEM_CACHE)
+class SharedMapTests(SimpleTestCase):
+    """A room clicking together starts one calculation, not one per person."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_simultaneous_requests_wait_for_the_first(self):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from lumenix.models import AssessmentRun
+        from lumenix.views.assessment import _shared_map
+
+        calls = []
+
+        def slow():
+            calls.append(1)
+            time.sleep(0.5)
+            return {"NL22": 1}
+
+        with ThreadPoolExecutor(8) as room:
+            results = list(room.map(lambda _i: _shared_map(AssessmentRun(), "geographic", slow), range(8)))
+        self.assertEqual(results, [{"NL22": 1}] * 8)
+        self.assertEqual(len(calls), 1)
+
+    def test_a_failed_calculation_does_not_block_the_next_one(self):
+        from lumenix.models import AssessmentRun
+        from lumenix.views.assessment import _shared_map
+
+        def broken():
+            raise RuntimeError("database went away")
+
+        with self.assertRaises(RuntimeError):
+            _shared_map(AssessmentRun(), "geographic", broken)
+        with _patch("lumenix.views.assessment.time.sleep", side_effect=AssertionError("waited for a dead lock")):
+            self.assertEqual(_shared_map(AssessmentRun(), "geographic", dict), {})
+
+
 class AmbraRunContextTests(TestCase):
     """The V2 Ambra context carries the user's view so the answer is role-adapted."""
 
@@ -1336,7 +1423,78 @@ class AmbraRunContextTests(TestCase):
         self.assertEqual(_run_context(run)["dashboard_view_code"], "")
 
 
-@override_settings(SCW_AI_BASE_URL="https://ai.example.org/v1", SCW_SECRET_KEY="test")
+@override_settings(
+    CACHES=LOCMEM_CACHE, SCW_AI_BASE_URL="https://ai.example.org/v1", SCW_SECRET_KEY="test",
+    AMBRA_QUESTIONS_PER_MINUTE=2, AMBRA_QUESTIONS_PER_DAY=3,
+)
+class AmbraQuestionLimitTests(TestCase):
+    """Each question costs money and holds a request slot, so each user gets a limited number."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from lumenix.models import AssessmentRun, DashboardChart, UserProfile
+        from lumenix.views.ambra import CHART_FOR_AMBRA
+
+        DashboardChart.objects.get_or_create(
+            identifier=CHART_FOR_AMBRA, defaults={"label": "C2", "template_name": "x.html", "page_code": "risk"},
+        )
+        cls.runs = []
+        for name in ("asks-a-lot", "asks-once"):
+            user = get_user_model().objects.create_user(name, password="x", first_name="A", last_name="B")
+            UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+            cls.runs.append(AssessmentRun.objects.create(
+                user=user, name="t", start_date=date(2000, 1, 1), end_date=date(2000, 12, 31),
+                snapshot={"series": [{"date": "2000-01-01", "value": 1.0}]},
+            ))
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def ask(self, run, at):
+        """(status, text, whether the AI was called) for one question at a local time."""
+        from datetime import datetime
+
+        import requests
+
+        self.client.force_login(run.user)
+        with (
+            _patch("lumenix.views.chart_ai.timezone.localtime", return_value=datetime.fromisoformat(at)),
+            _patch("lumenix.views.chart_ai.requests.post", side_effect=requests.ConnectionError) as post,
+        ):
+            response = self.client.post(
+                reverse("assessment-ambra-ask", args=[run.id]), data='{"question": "peak?"}', content_type="application/json",
+            )
+            body = b"".join(response.streaming_content) if response.streaming else response.content
+        return response.status_code, body.decode(), post.called
+
+    def test_limits_per_minute_and_per_day(self):
+        from lumenix.models import AmbraMessage
+
+        run, other = self.runs
+        self.assertEqual(self.ask(run, "2026-12-26T10:00:01")[0], 200)
+        self.assertEqual(self.ask(run, "2026-12-26T10:00:02")[0], 200)
+        status, text, called = self.ask(run, "2026-12-26T10:00:03")
+        self.assertEqual((status, called), (429, False))
+        self.assertIn("wait a minute", text)
+
+        # The refused question did not use up the day: one of three is left.
+        self.assertEqual(self.ask(run, "2026-12-26T10:01:00")[0], 200)
+        status, text, called = self.ask(run, "2026-12-26T18:00:00")
+        self.assertEqual((status, called), (429, False))
+        self.assertIn("your 3 Ambra questions for today", text)
+        self.assertEqual(AmbraMessage.objects.filter(run=run).count(), 3)   # refused questions are not kept
+
+        self.assertEqual(self.ask(other, "2026-12-26T18:00:00")[0], 200)    # somebody else is not affected
+        self.assertEqual(self.ask(run, "2026-12-27T00:00:00")[0], 200)      # and midnight starts a new day
+
+    @override_settings(AMBRA_QUESTIONS_PER_MINUTE=0, AMBRA_QUESTIONS_PER_DAY=0)
+    def test_zero_means_no_limit(self):
+        self.assertEqual({self.ask(self.runs[0], "2026-12-26T10:00:00")[0] for _ in range(6)}, {200})
+
+
+@override_settings(CACHES=LOCMEM_CACHE, SCW_AI_BASE_URL="https://ai.example.org/v1", SCW_SECRET_KEY="test")
 class AmbraLongSeriesTests(TestCase):
     """The model reads a sample of a long run, but its figures cover every point."""
 
@@ -1458,6 +1616,12 @@ class AssessmentFormPrefillTests(TestCase):
         self.assertEqual(response.context["form"]["situation_id"], self.situation.id)
         self.assertEqual(response.context["form"]["save"], "on")
 
+    def test_a_crop_that_is_not_a_number_is_a_form_error(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("assessment-new"), {"crop": "abc", "hazard": "9" * 5000})
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual({"crop", "hazard"}, set(response.context["errors"]))
+
     def test_a_link_to_a_deleted_situation_does_not_edit_another_one(self):
         from lumenix.models import SavedSituation
 
@@ -1505,6 +1669,28 @@ class HistoryPageTests(TestCase):
         self.assertContains(response, "My earlier run")
         self.assertNotContains(response, "My saved field")
         self.assertEqual(response.context["selected"], self.earlier)
+
+    def test_run_lists_do_not_load_the_stored_points(self):
+        # A long daily run stores megabytes of points; a list of them filled the server's memory.
+        from lumenix.models import AssessmentRun
+
+        run = self.earlier
+        for _ in range(2):
+            run = AssessmentRun.objects.create(
+                user=self.user, name="Rerun", parent_run=run, start_date=run.start_date, end_date=run.end_date,
+                snapshot={"series": [], "stats": {"days": 42}},
+            )
+        self.client.force_login(self.user)
+        history = self.client.get(reverse("history") + f"?run={run.id}")
+        overview = self.client.get(reverse("overview"))
+        self.assertEqual(history.context["selected_stats"], {"days": 42})   # the selected run is loaded
+        listed = [r for r in history.context["runs"] if r.pk != run.pk] + list(overview.context["recent_requests"])
+        listed += [r.parent_run for r in history.context["runs"] if r.parent_run_id]
+        listed += admin.site._registry[AssessmentRun].get_queryset(RequestFactory().get("/"))
+        self.assertEqual(len(listed), 2 + 3 + 2 + 3)
+        for item in listed:
+            self.assertIn("snapshot", item.get_deferred_fields())
+        self.assertEqual([r.version for r in history.context["runs"]], [3, 2, 1])
 
     def test_old_tab_links_redirect_with_their_query(self):
         self.client.force_login(self.user)
@@ -1931,6 +2117,28 @@ class TemperatureSeamTests(SimpleTestCase):
     def test_short_run_is_refused(self):
         with self.assertRaises(ValueError):
             self.windows(2016, 2024)
+
+
+class MarkEmailsVerifiedTests(TestCase):
+    def test_dry_run_changes_nothing_and_the_real_run_verifies(self):
+        from io import StringIO
+
+        from allauth.account.models import EmailAddress
+        from django.core.management import call_command
+
+        user = get_user_model().objects.create_user("mail", email="mail@example.org", password="x")
+        out = StringIO()
+        call_command("mark_existing_emails_verified", "--dry-run", stdout=out)
+        self.assertIn("would verify: mail@example.org", out.getvalue())
+        self.assertFalse(EmailAddress.objects.exists())
+
+        call_command("mark_existing_emails_verified", stdout=out)
+        address = EmailAddress.objects.get(user=user)
+        self.assertTrue(address.verified and address.primary)
+
+        out = StringIO()
+        call_command("mark_existing_emails_verified", stdout=out)
+        self.assertIn("0 address(es) updated", out.getvalue())
 
 
 class DarkModeTests(TestCase):

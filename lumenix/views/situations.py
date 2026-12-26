@@ -57,7 +57,9 @@ class HistoryView(LoginRequiredMixin, TemplateView):
         status = g.get("status") or ""
         when = g.get("when") or ""
 
-        runs = AssessmentRun.active_objects.filter(user=user).select_related("parent_run")
+        # A run's snapshot holds every chart point (megabytes for a long daily run):
+        # only the selected run needs it, and loads it on first use.
+        runs = AssessmentRun.active_objects.filter(user=user).select_related("parent_run").defer("snapshot", "parent_run__snapshot")
         if q:
             runs = runs.filter(Q(name__icontains=q) | Q(crop_label__icontains=q) | Q(hazard_label__icontains=q) | Q(nuts2_code__icontains=q) | Q(nuts2_name__icontains=q))
         if status in AssessmentRun.Status.values:
@@ -74,7 +76,7 @@ class HistoryView(LoginRequiredMixin, TemplateView):
         if selected is None and runs:
             selected = runs[0]
 
-        newer = selected.reruns.filter(status=1).order_by("-created_at").first() if selected else None
+        newer = selected.reruns.filter(status=1).defer("snapshot").order_by("-created_at").first() if selected else None
         stats = (selected.snapshot or {}).get("stats", {}) if selected else {}
         fetched_ms = stats.get("fetched_at_ms")
         synced_at = timezone.datetime.fromtimestamp(fetched_ms / 1000, tz=timezone.get_current_timezone()) if fetched_ms else None

@@ -17,10 +17,12 @@ class Command(BaseCommand):
         User = get_user_model()
         changed = 0
         for user in User.objects.exclude(email="").order_by("id"):
-            address, created = EmailAddress.objects.get_or_create(
-                user=user, email__iexact=user.email, defaults={"email": user.email}
+            # Not get_or_create: a dry run must not add rows either.
+            address = (
+                EmailAddress.objects.filter(user=user, email__iexact=user.email).first()
+                or EmailAddress(user=user, email=user.email)
             )
-            if created or not address.verified or not address.primary:
+            if not address.verified or not address.primary:
                 self.stdout.write(f"{'would verify' if options['dry_run'] else 'verified'}: {user.email}")
                 if not options["dry_run"]:
                     address.verified = True

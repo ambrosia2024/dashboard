@@ -102,13 +102,13 @@ class AmbraAskView(_OwnedRun):
         if not question:
             return JsonResponse({"error": "Question is required."}, status=400)
 
-        AmbraMessage.objects.create(run=run, user=request.user, role=AmbraMessage.Role.USER, content=question)
-
         # Hand the existing view a body built from the stored snapshot, not from the client.
         request._body = json.dumps({"question": question, "context": _run_context(run)}).encode("utf-8")
         upstream = chart_qa_stream(request, CHART_FOR_AMBRA)
         if not isinstance(upstream, StreamingHttpResponse):
-            return upstream  # configuration/validation error passthrough
+            return upstream  # over the limit, or a configuration/validation error: nothing to keep
+
+        AmbraMessage.objects.create(run=run, user=request.user, role=AmbraMessage.Role.USER, content=question)
 
         def capture():
             parts = []

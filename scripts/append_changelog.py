@@ -64,6 +64,69 @@ RELEASES: list[Release] = [
         },
     ),
     Release(
+        version="3.38",
+        date="2026-12-26",
+        categories={
+            "Added": [
+                "Each user can ask Ambra at most 10 questions a minute and 50 a day. Change this with `AMBRA_QUESTIONS_PER_MINUTE` and `AMBRA_QUESTIONS_PER_DAY`; 0 means no limit.",
+            ],
+            "Changed": [
+                "The two regional maps on the outcome page are calculated once and shared for an hour by everyone with the same crop, hazard and period. In a test with 25 people opening the change map at once, 14 got an error before; now all 25 get the map.",
+                "Only the default periods of the regional change map are stored with a run. Every other pair of periods a user tried used to stay in the database.",
+                "The history page, the overview and the admin list of runs no longer load the chart points of every run. With 20 daily runs of 45,000 points each, the history page needs 15 MB of memory instead of 346 MB.",
+                "In the local `docker-compose.yml`, PostgreSQL, pgAdmin and Redis accept connections from the same machine only.",
+            ],
+            "Fixed": [
+                "A crop or hazard that is not a number gives a form error instead of a server error.",
+                "`mark_existing_emails_verified --dry-run` no longer creates email rows.",
+                "The location search message and the empty risk chart notice are readable in dark mode.",
+            ],
+        },
+    ),
+    Release(
+        version="3.37",
+        date="2026-12-26",
+        categories={
+            "Added": [
+                "Dark mode, with a switch in the top bar and on the login pages. Light stays the default, and the browser remembers the choice.",
+            ],
+            "Changed": [
+                "Explanations of the blue colour scales follow the theme: on a dark page, brighter means higher.",
+            ],
+            "Fixed": [
+                "A template comment no longer shows at the bottom of the risk chart pages.",
+            ],
+        },
+    ),
+    Release(
+        version="3.36",
+        date="2026-12-26",
+        categories={
+            "Security": [
+                "Updated Django, certifi, urllib3 and sqlparse, and removed two unused packages, which closed all 27 Dependabot alerts.",
+            ],
+            "Removed": [
+                "`djangorestframework` and the Python package `gdal`, which no code used. The maps still use the system GDAL library.",
+            ],
+        },
+    ),
+    Release(
+        version="3.35",
+        date="2026-12-26",
+        categories={
+            "Fixed": [
+                "Login limits count each visitor's address instead of the proxy's, so wrong passwords from one visitor no longer block everyone.",
+                "Ambra's lowest, highest and average values cover every point of a run. For runs of more than 500 points Ambra reads an evenly spaced sample and is told so.",
+                "An empty SCiO reply stops the vocabulary, region and model syncs instead of marking everything as deleted.",
+                "The pathogen sync switches a region off only when SCiO has no model for it. Other failures are retried later, and one failing region no longer blocks the rest.",
+                "A link to a deleted situation no longer opens another situation for editing.",
+            ],
+            "Security": [
+                "The Docker image no longer contains `traefik/` or hidden files from the project folder.",
+            ],
+        },
+    ),
+    Release(
         version="1.6.0",
         date="2026-05-06",
         categories={

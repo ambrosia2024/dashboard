@@ -7,7 +7,7 @@ services:
     env_file:
       - .env
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"   # this machine only, not the whole network
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
       interval: 5s
@@ -25,7 +25,7 @@ services:
     env_file:
       - .env
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     depends_on:
       - ambrosia_postgres
     networks:
@@ -85,7 +85,7 @@ services:
     container_name: ambrosia_redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: [ "redis-server", "--save", "", "--appendonly", "no" ]
     volumes:
       - ambrosia_redis_data:/data

@@ -98,6 +98,8 @@ html[data-theme=dark] #sidebar-menu li.menu-future > a,
 html[data-theme=dark] #sidebar-menu li.menu-future > a :is(i, svg) { color: var(--ws-faint) !important; stroke: currentColor !important; }
 
 /* Bootstrap and admin-theme components */
+html[data-theme=dark] .alert-warning { background: var(--ws-warn-bg); border-color: var(--ws-warn-line); color: var(--ws-warn-text); }
+html[data-theme=dark] #loadingMessage { color: var(--ws-danger) !important; }  /* its red is inline */
 html[data-theme=dark] :is(.card, .card-header, .modal-content, .offcanvas, .dropdown-menu, .list-group-item, .popover, .chart-pick-card, .alerts-item) {
     background-color: var(--ws-surface); border-color: var(--ws-border); color: var(--ws-label);
 }

@@ -1075,10 +1075,11 @@ class AssessmentRun(BaseModel):
     @property
     def version(self):
         """1 for an original run, +1 for each rerun in the chain."""
-        n, r = 1, self
-        while r.parent_run_id:
+        # Ids only: loading each earlier run would also load all its chart points.
+        n, parent_id = 1, self.parent_run_id
+        while parent_id:
             n += 1
-            r = r.parent_run
+            parent_id = AssessmentRun.objects.filter(pk=parent_id).values_list("parent_run_id", flat=True).first()
         return n
 
 
