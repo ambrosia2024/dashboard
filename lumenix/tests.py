@@ -1205,6 +1205,42 @@ class AllauthRateLimitSettingsTests(SimpleTestCase):
         self.assertTrue(limits["login_failed"].endswith("5/5m/key"))
         self.assertIn("login", limits)
 
+    def test_the_proxy_in_front_of_the_app_is_declared(self):
+        from django.conf import settings as dj_settings
+
+        self.assertEqual(dj_settings.ALLAUTH_TRUSTED_PROXY_COUNT, 1 if dj_settings.RUNNING_IN_DOCKER else 0)
+
+
+@override_settings(
+    CACHES=LOCMEM_CACHE,
+    ALLAUTH_TRUSTED_PROXY_COUNT=1,
+    ACCOUNT_RATE_LIMITS={"login_failed": "3/m/ip"},
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class LoginLimitBehindProxyTests(TestCase):
+    """Behind the proxy every request has the same REMOTE_ADDR; the limit must follow the visitor."""
+
+    def _login(self, email, password, visitor):
+        return self.client.post(
+            "/accounts/login/", {"login": email, "password": password},
+            REMOTE_ADDR="172.18.0.5", HTTP_X_FORWARDED_FOR=visitor,
+        )
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        get_user_model().objects.create_user("real", email="real@example.org", password="right-pass")
+
+    def test_other_visitors_failures_do_not_block_a_login(self):
+        for n in range(4):
+            self._login(f"guess{n}@example.org", "wrong", visitor=f"203.0.113.{n}")
+        self.assertEqual(self._login("real@example.org", "right-pass", visitor="198.51.100.7").status_code, 302)
+
+    def test_one_visitor_is_still_limited(self):
+        for n in range(4):
+            self._login(f"guess{n}@example.org", "wrong", visitor="203.0.113.1")
+        self.assertEqual(self._login("real@example.org", "right-pass", visitor="203.0.113.1").status_code, 200)
+
 
 # ---------------------------------------------------------------------------
 # Audit "should fix" items, December 2026.
@@ -1300,6 +1336,52 @@ class AmbraRunContextTests(TestCase):
         self.assertEqual(_run_context(run)["dashboard_view_code"], "")
 
 
+@override_settings(SCW_AI_BASE_URL="https://ai.example.org/v1", SCW_SECRET_KEY="test")
+class AmbraLongSeriesTests(TestCase):
+    """The model reads a sample of a long run, but its figures cover every point."""
+
+    def test_stats_cover_all_points_and_the_sample_spans_the_run(self):
+        import json
+        import requests
+        from lumenix.models import AssessmentRun, DashboardChart, UserProfile
+        from lumenix.views.ambra import CHART_FOR_AMBRA
+        from lumenix.views.chart_ai import MAX_POINTS_SENT
+
+        # Added by hand in admin on the real databases; no migration seeds it.
+        DashboardChart.objects.get_or_create(
+            identifier=CHART_FOR_AMBRA, defaults={"label": "C2", "template_name": "x.html", "page_code": "risk"},
+        )
+        user = get_user_model().objects.create_user("long", password="x", first_name="L", last_name="R")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+        series = [{"date": f"{1971 + i // 12}-{i % 12 + 1:02d}-01", "value": 1.0, "temperature_c": 5.0} for i in range(1500)]
+        series[1400]["value"] = 99.0   # after the first 500 points, and not one of the sampled ones
+        run = AssessmentRun.objects.create(
+            user=user, name="t", start_date=date(1971, 1, 1), end_date=date(2095, 12, 31), snapshot={"series": series},
+        )
+        self.client.force_login(user)
+        with _patch("lumenix.views.chart_ai.requests.post", side_effect=requests.ConnectionError) as post:
+            response = self.client.post(
+                reverse("assessment-ambra-ask", args=[run.id]), data='{"question": "peak?"}', content_type="application/json",
+            )
+            b"".join(response.streaming_content)
+
+        prompt = post.call_args.kwargs["json"]["messages"][1]["content"]
+        stats = json.loads(prompt.split("Chart stats:\n")[1].split("\n\n")[0])
+        self.assertEqual(stats["point_count"], 1500)
+        self.assertEqual(stats["numeric_fields"]["value"]["max"], 99.0)
+        self.assertEqual(stats["numeric_fields"]["value"]["max_date"], series[1400]["date"])
+        self.assertIn(f"{MAX_POINTS_SENT} evenly spaced points out of 1500", prompt)
+        sent = json.loads(prompt.split("Chart points (JSON array")[1].split(":\n", 1)[1].split("\n\n")[0])
+        self.assertEqual(len(sent), MAX_POINTS_SENT)
+        self.assertEqual((sent[0]["date"], sent[-1]["date"]), (series[0]["date"], series[-1]["date"]))
+
+    def test_a_short_series_is_sent_whole(self):
+        from lumenix.views.chart_ai import MAX_POINTS_SENT, _sample_points
+
+        points = [{"value": i} for i in range(MAX_POINTS_SENT)]
+        self.assertEqual(_sample_points(points), points)
+
+
 class OutcomeSnapshotEmbeddingTests(TestCase):
     """The snapshot reaches the page through json_script, never as raw JSON in a script tag."""
 
@@ -1375,6 +1457,19 @@ class AssessmentFormPrefillTests(TestCase):
         response = self.client.get(reverse("assessment-new") + f"?situation={self.situation.id}")
         self.assertEqual(response.context["form"]["situation_id"], self.situation.id)
         self.assertEqual(response.context["form"]["save"], "on")
+
+    def test_a_link_to_a_deleted_situation_does_not_edit_another_one(self):
+        from lumenix.models import SavedSituation
+
+        deleted = SavedSituation.objects.create(
+            user=self.user, name="Deleted", nuts2_code="ZZ99", start_date=date(2000, 1, 1), end_date=date(2010, 12, 31),
+        )
+        deleted.soft_delete()
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("assessment-new") + f"?situation={deleted.id}")
+        self.assertEqual(response.context["form"]["name"], "Last used")
+        self.assertEqual(response.context["form"]["situation_id"], "")
+        self.assertEqual(response.context["form"]["save"], "")
 
 
 class HistoryPageTests(TestCase):
@@ -1703,18 +1798,47 @@ class AutoSyncParkingTests(TestCase):
         self.assertEqual(self.spec.status, 0)
         self.assertEqual(result["deactivated"], 1)
 
-    @override_settings(PATHOGEN_AUTO_SYNC_MAX_FAILED_RUNS=2)
-    def test_repeated_empty_runs_park_the_spec(self):
+    def _second_spec(self):
+        from lumenix.models import PathogenQuerySpec
+
+        return PathogenQuerySpec.objects.create(
+            name="s2", plant="lettuce", pathogen="salmonella", nuts_code="ZZ98",
+            start_date=date(2000, 1, 1), end_date=date(2000, 1, 7),
+        )
+
+    def test_an_outage_parks_nothing_and_tries_one_spec_per_run(self):
+        from lumenix.models import PathogenQuerySpec
         from lumenix.tasks import auto_sync_pending_pathogen_specs_task
 
+        second = self._second_spec()
         empty = {"model_missing": False, "successful_chunks": 0, "failed_ranges": [{}]}
-        with _patch("lumenix.tasks.sync_pathogen_query_spec", return_value=empty):
-            first = auto_sync_pending_pathogen_specs_task()
-            self.spec.refresh_from_db()
-            self.assertEqual((self.spec.status, first["exhausted"]), (1, 0))
-            second = auto_sync_pending_pathogen_specs_task()
+        with _patch("lumenix.tasks.sync_pathogen_query_spec", return_value=empty) as sync:
+            for _ in range(8):
+                result = auto_sync_pending_pathogen_specs_task()
+        self.assertEqual([call.args[0].pk for call in sync.call_args_list], [self.spec.pk, second.pk] * 4)
+        self.assertEqual(result["remaining"], 2)
+        self.assertEqual(PathogenQuerySpec.active_objects.count(), 2)
+
+    def test_one_broken_spec_does_not_block_the_queue(self):
+        from lumenix.models import PathogenQuerySpec
+        from lumenix.tasks import auto_sync_pending_pathogen_specs_task
+
+        second = self._second_spec()
+        calls = []
+
+        def sync(spec):
+            calls.append(spec.pk)
+            if spec.pk == self.spec.pk:
+                raise KeyError("odd reply")
+            PathogenQuerySpec.objects.filter(pk=spec.pk).update(last_synced_at=timezone.now())
+            return {"successful_chunks": 1}
+
+        with _patch("lumenix.tasks.sync_pathogen_query_spec", side_effect=sync), self.assertLogs("lumenix.tasks", "ERROR"):
+            result = auto_sync_pending_pathogen_specs_task()
+        self.assertEqual(calls, [self.spec.pk, second.pk])
+        self.assertEqual(result["remaining"], 1)
         self.spec.refresh_from_db()
-        self.assertEqual((self.spec.status, second["exhausted"]), (0, 1))
+        self.assertEqual(self.spec.status, 1)
 
     def test_a_chunk_already_stored_is_not_fetched_again(self):
         from lumenix.models import PathogenConcentrationRecord
@@ -1729,6 +1853,39 @@ class AutoSyncParkingTests(TestCase):
         self.assertEqual((result["skipped_chunks"], result["successful_chunks"]), (1, 1))
         self.spec.refresh_from_db()
         self.assertIsNotNone(self.spec.last_synced_at)
+
+
+class EmptySyncReplyTests(TestCase):
+    """A successful but empty SCiO reply must not mark everything as deleted."""
+
+    def test_regions_survive(self):
+        from lumenix.models import NutsRegion
+        from lumenix.services import nuts_sync
+
+        NutsRegion.objects.create(iri="http://x/ZZ99", notation="ZZ99", level=2, pref_label="Z")
+        with _patch.object(nuts_sync, "fetch_nuts", return_value={"levels": []}), self.assertRaises(ValueError):
+            nuts_sync.sync_nuts(2)
+        self.assertEqual(NutsRegion.objects.get(notation="ZZ99").status, 1)
+
+    def test_crops_survive(self):
+        from lumenix.models import Concept, Vocabulary
+        from lumenix.services import vocabulary_sync
+
+        vocab, _ = Vocabulary.objects.get_or_create(id="plants")
+        Concept.objects.create(vocabulary=vocab, uri="http://x/lettuce", pref_label={"en": "Lettuce"}, content_hash="x")
+        for reply in ({}, {"schemes": [{"id": "http://x/scheme", "concepts": []}]}):
+            with _patch.object(vocabulary_sync, "fetch_vocabulary", return_value=reply), self.assertRaises(ValueError):
+                vocabulary_sync.sync_vocabulary("plants")
+        self.assertEqual(Concept.objects.get(uri="http://x/lettuce").status, 1)
+
+    def test_models_survive(self):
+        from lumenix.models import ScioModel
+        from lumenix.services import models_sync
+
+        ScioModel.objects.create(external_id="m1", name="Model")
+        with _patch.object(models_sync, "fetch_models", return_value={"models": []}), self.assertRaises(ValueError):
+            models_sync.sync_models()
+        self.assertEqual(ScioModel.objects.get(external_id="m1").status, 1)
 
 
 class LegacyRoutesGoneTests(SimpleTestCase):

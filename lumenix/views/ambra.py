@@ -23,7 +23,9 @@ MAX_QUESTION = 1000
 
 def _run_context(run):
     snap = run.snapshot or {}
-    series = (snap.get("series") or [])[:500]
+    # The whole series: chart_ai computes its stats from every point and then
+    # sends the model an even sample.
+    series = snap.get("series") or []
     stats = snap.get("stats") or {}
     scale = run.get_resolution_display().lower()
     # The role-adapted framing in chart_ai reads these two keys; the view mode

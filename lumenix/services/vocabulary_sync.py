@@ -161,6 +161,11 @@ def sync_vocabulary(vocab_id: str) -> dict:
                 )
                 created += 1
 
+    if not seen_concept_uris:
+        # Everything missing from the reply is marked deleted below, so an empty
+        # reply would remove the whole vocabulary.
+        raise ValueError(f"SCiO returned no concepts for '{vocab_id}'; nothing was changed.")
+
     deleted_concepts = (
         Concept.objects
         .filter(vocabulary_id=vocab_id, status=1)

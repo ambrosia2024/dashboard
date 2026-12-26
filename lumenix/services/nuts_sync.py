@@ -77,6 +77,11 @@ def sync_nuts(level: int) -> dict:
         else:
             unchanged += 1
 
+    if not seen_iris:
+        # Everything missing from the reply is marked deleted below, so an empty
+        # reply would remove the whole level.
+        raise ValueError(f"SCiO returned no NUTS level {level} regions; nothing was changed.")
+
     deleted = (
         NutsRegion.objects
         .filter(level=level, status=1)

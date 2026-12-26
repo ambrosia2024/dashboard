@@ -122,6 +122,7 @@ class AssessmentCreateView(LoginRequiredMixin, TemplateView):
         qs = SavedSituation.active_objects.filter(user=self.request.user)
         if sid and sid.isdigit():
             situation = qs.filter(pk=int(sid)).first()
+        reopened = situation is not None  # False too for a link to a deleted situation
         if situation is None:
             situation = qs.first()
 
@@ -147,8 +148,8 @@ class AssessmentCreateView(LoginRequiredMixin, TemplateView):
             # settings") is edited in place. A form merely prefilled from the
             # last-used one must save as a new situation, or ticking "Save"
             # silently overwrites the previous one under a new name.
-            "situation_id": situation.id if sid else "",
-            "save": "on" if sid else "",
+            "situation_id": situation.id if reopened else "",
+            "save": "on" if reopened else "",
         }
 
     def get_context_data(self, **kwargs):

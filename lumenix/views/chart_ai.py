@@ -49,12 +49,16 @@ def _sanitize_scalar(value):
     return text[:500]
 
 
+# Most points the model gets to read; the stats always cover the whole series.
+MAX_POINTS_SENT = 500
+
+
 def _sanitize_chart_points(points):
     if not isinstance(points, list):
         return []
 
     cleaned = []
-    for point in points[:500]:
+    for point in points:
         if not isinstance(point, dict):
             continue
         sanitized_point = {}
@@ -66,21 +70,34 @@ def _sanitize_chart_points(points):
     return cleaned
 
 
+def _sample_points(points, limit=MAX_POINTS_SENT):
+    """At most ``limit`` points, evenly spaced, with the first and last kept."""
+    if len(points) <= limit:
+        return points
+    step = (len(points) - 1) / (limit - 1)
+    return [points[round(i * step)] for i in range(limit)]
+
+
 def _build_numeric_stats(points):
     by_key = {}
     for point in points:
         for key, value in point.items():
             if isinstance(value, (int, float)):
-                by_key.setdefault(key, []).append(float(value))
+                by_key.setdefault(key, []).append((float(value), point.get("date")))
 
     summary = {"point_count": len(points), "numeric_fields": {}}
     for key, values in by_key.items():
         if not values:
             continue
+        # The dates matter: the peak itself may not be among the sampled points.
+        low = min(values, key=lambda pair: pair[0])
+        high = max(values, key=lambda pair: pair[0])
         summary["numeric_fields"][key] = {
-            "min": min(values),
-            "max": max(values),
-            "avg": sum(values) / len(values),
+            "min": low[0],
+            "min_date": low[1],
+            "max": high[0],
+            "max_date": high[1],
+            "avg": sum(value for value, _date in values) / len(values),
             "count": len(values),
         }
     return summary
@@ -252,6 +269,13 @@ def chart_qa_stream(request, chart_identifier: str):
         )
 
     stats = _build_numeric_stats(chart_points)
+    sent_points = _sample_points(chart_points)
+    points_note = "all points"
+    if len(sent_points) < len(chart_points):
+        points_note = (
+            f"{len(sent_points)} evenly spaced points out of {len(chart_points)}; the chart stats above "
+            "cover every point, so take lowest, highest and average values and their dates from there"
+        )
 
     # Issue #112: a first integration of FAO/Codex mitigation guidance. Only
     # fetched when the question is actually asking what to do about the risk,
@@ -303,7 +327,7 @@ def chart_qa_stream(request, chart_identifier: str):
     user_prompt = (
         f"Chart context:\n{json.dumps(chart_summary, ensure_ascii=True)}\n\n"
         f"Chart stats:\n{json.dumps(stats, ensure_ascii=True)}\n\n"
-        f"Chart points (JSON array):\n{json.dumps(chart_points, ensure_ascii=True)}\n\n"
+        f"Chart points (JSON array, {points_note}):\n{json.dumps(sent_points, ensure_ascii=True)}\n\n"
         f"{mitigation_block}"
         f"User question:\n{question}\n\n"
         "Answer using only this chart payload, current-chart semantics, and any "

@@ -283,6 +283,10 @@ LOGIN_IDENT_LOCK_FAILURES = int(os.getenv("LOGIN_IDENT_LOCK_FAILURES", "8"))    
 # django-allauth keeps its own limits on top: by default 30 login POSTs and 10
 # failed logins per minute per IP, which a room also trips. Both are
 # configurable here; 0 removes the per-IP part and keeps the per-account one.
+# In Docker exactly one proxy (Traefik on the servers, nginx locally) sits in
+# front of the app. Without this count allauth sees the proxy's address as the
+# client, and all visitors together share the per-IP limits.
+ALLAUTH_TRUSTED_PROXY_COUNT = 1 if RUNNING_IN_DOCKER else 0
 _ALLAUTH_LOGIN_PER_MINUTE_PER_IP = int(os.getenv("LOGIN_LIMIT_PER_MINUTE_PER_IP", "30"))
 _ALLAUTH_LOGIN_FAILED_PER_MINUTE_PER_IP = int(os.getenv("LOGIN_FAILED_LIMIT_PER_MINUTE_PER_IP", "10"))
 _ALLAUTH_LOGIN_FAILED_RL = "5/5m/key"
@@ -371,10 +375,6 @@ PATHOGEN_AUTO_SYNC_LOCK_TTL = int(os.getenv("PATHOGEN_AUTO_SYNC_LOCK_TTL", str(6
 
 # Number of pending specs synced per beat tick (overlapping ticks are skipped via lock).
 PATHOGEN_AUTO_SYNC_BATCH_SIZE = int(os.getenv("PATHOGEN_AUTO_SYNC_BATCH_SIZE", "10"))
-
-# Beat runs with no successful chunk before a spec is parked, so a permanently
-# failing spec cannot retry every 5 minutes forever. Any progress resets it.
-PATHOGEN_AUTO_SYNC_MAX_FAILED_RUNS = int(os.getenv("PATHOGEN_AUTO_SYNC_MAX_FAILED_RUNS", "5"))
 
 # Set true to re-download chunks already stored locally (a refresh, not a resume).
 SCIO_PATHOGEN_SYNC_REFETCH_COMPLETE_CHUNKS = os.getenv(
