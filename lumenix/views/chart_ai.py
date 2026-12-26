@@ -5,10 +5,12 @@ import time
 import requests
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from lumenix.models import DashboardChart, UserEvent
+from lumenix.security import _cache_incr
 from lumenix.services.events import log_event
 from lumenix.services.mitigation import (
     as_prompt_block,
@@ -38,6 +40,21 @@ def _friendly_upstream_error_message(status_code: int) -> str:
     if status_code == 404:
         return UPSTREAM_MISSING
     return UPSTREAM_OTHER
+
+
+def _limit_reached(user) -> str:
+    """
+    Count one question for this user. Returns what to tell them when they are
+    over a limit, else an empty string. Each question costs money and holds a
+    request slot for 10-30 seconds, so both limits are per user.
+    """
+    now = timezone.localtime()
+    per_minute, per_day = settings.AMBRA_QUESTIONS_PER_MINUTE, settings.AMBRA_QUESTIONS_PER_DAY
+    if per_minute and _cache_incr(f"ambra:{user.pk}:{now:%Y%m%d%H%M}", 120) > per_minute:
+        return "You are asking questions very quickly. Please wait a minute and try again."
+    if per_day and _cache_incr(f"ambra:{user.pk}:{now:%Y%m%d}", 25 * 60 * 60) > per_day:
+        return f"You have used your {per_day} Ambra questions for today. You can ask again tomorrow."
+    return ""
 
 
 def _sanitize_scalar(value):
@@ -267,6 +284,10 @@ def chart_qa_stream(request, chart_identifier: str):
             content_type="text/plain; charset=utf-8",
             status=200,
         )
+
+    refusal = _limit_reached(request.user)
+    if refusal:
+        return HttpResponse(refusal, content_type="text/plain; charset=utf-8", status=429)
 
     stats = _build_numeric_stats(chart_points)
     sent_points = _sample_points(chart_points)

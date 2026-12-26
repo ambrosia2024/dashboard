@@ -70,6 +70,9 @@ SCW_AI_TEMPERATURE = float(os.getenv("SCW_AI_TEMPERATURE", "0.6"))
 SCW_AI_TOP_P = float(os.getenv("SCW_AI_TOP_P", "0.95"))
 SCW_AI_PRESENCE_PENALTY = float(os.getenv("SCW_AI_PRESENCE_PENALTY", "0"))
 SCW_AI_TIMEOUT_SECONDS = int(os.getenv("SCW_AI_TIMEOUT_SECONDS", "180"))
+# Questions one user may ask Ambra (views/chart_ai.py); the day ends at midnight, TIME_ZONE. 0 = no limit.
+AMBRA_QUESTIONS_PER_MINUTE = int(os.getenv("AMBRA_QUESTIONS_PER_MINUTE", "10"))
+AMBRA_QUESTIONS_PER_DAY = int(os.getenv("AMBRA_QUESTIONS_PER_DAY", "50"))
 
 # Django's default config only attaches handlers to the `django` loggers, so
 # `lumenix.*` INFO records (e.g. the chart_qa upstream timings) never reach the

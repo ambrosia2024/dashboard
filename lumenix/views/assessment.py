@@ -10,12 +10,14 @@ page script) because the current chart pages read it from there.
 """
 
 import re
+import time
 from datetime import date
 from urllib.parse import urlencode, urlparse
 
 import csv
 
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Max, Min
 from django.http import Http404, HttpResponse, JsonResponse
@@ -26,13 +28,16 @@ from django.utils.translation import get_language
 from django.views import View
 from django.views.generic import TemplateView
 
-from lumenix.models import AssessmentRun, NutsRegion, PathogenConcept, PlantConcept, SavedSituation, UserEvent
+from lumenix.models import (
+    AssessmentRun, NutsRegion, PathogenConcept, PathogenQuerySpec, PlantConcept, SavedSituation, UserEvent,
+)
 from lumenix.services.events import log_event
 from lumenix.services import outlook
 from lumenix.services.assessment import (
     SNAPSHOT_SCHEMA, TEMPERATURE_SEAM_YEAR, aggregate_series, build_snapshot, crosses_seam, geographic_means,
     month_deltas, regional_change, seasonal_matrix, variability, window_summary,
 )
+from lumenix.services.pathogen_query import identifier_variants
 from lumenix.views.pathogen_api import _models_for_queryset, _resolve_pathogen_queryset
 
 # Input rules (server-side; the browser hints are a convenience only).
@@ -75,6 +80,14 @@ def _parse_float(value):
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _parse_id(value):
+    """A primary key from the form; 0, which matches no row, for anything else."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 class AssessmentCreateView(LoginRequiredMixin, TemplateView):
@@ -215,8 +228,8 @@ class AssessmentCreateView(LoginRequiredMixin, TemplateView):
         ).exists():
             errors["location"] = "The resolved region is not a known NUTS2 region. Search for the location again."
 
-        crop = PlantConcept.objects.filter(pk=data.get("crop") or 0, ambrosia_supported=True).first()
-        hazard = PathogenConcept.objects.filter(pk=data.get("hazard") or 0, ambrosia_supported=True).first()
+        crop = PlantConcept.objects.filter(pk=_parse_id(data.get("crop")), ambrosia_supported=True).first()
+        hazard = PathogenConcept.objects.filter(pk=_parse_id(data.get("hazard")), ambrosia_supported=True).first()
         if not crop:
             errors["crop"] = "Choose a crop."
         if not hazard:
@@ -410,7 +423,8 @@ def role_hints_for(user):
 class _OwnedRunMixin(LoginRequiredMixin):
     def get_run(self):
         return get_object_or_404(
-            AssessmentRun.active_objects.select_related("crop", "hazard", "situation", "parent_run"),
+            AssessmentRun.active_objects.select_related("crop", "hazard", "situation", "parent_run")
+            .defer("parent_run__snapshot"),
             pk=self.kwargs["run_id"],
             user=self.request.user,
         )
@@ -467,7 +481,7 @@ class AssessmentOutcomeView(_OwnedRunMixin, TemplateView):
             "role_hints": role_hints_for(self.request.user)[0],
             "role_word": role_hints_for(self.request.user)[1],
             "role_article": "an" if role_hints_for(self.request.user)[1][:1] in "aeiou" else "a",
-            "newer_runs": run.reruns.filter(status=1).order_by("-created_at")[:3],
+            "newer_runs": run.reruns.filter(status=1).defer("snapshot").order_by("-created_at")[:3],
             "show_technical": getattr(getattr(self.request.user, "profile", None), "show_technical_details", False),
             "outlook_unavailable": outlook.unavailable_reason(
                 run.start_date.year, run.end_date.year, outlook.current_year()
@@ -548,11 +562,48 @@ def _cached_derived(run, key, compute):
     return derived[key]
 
 
+SHARED_MAP_SECONDS = 60 * 60
+SHARED_MAP_WAIT_SECONDS = 30
+
+
+def _shared_map(run, kind, compute):
+    """
+    A map of all regions is the same for every user with this crop, hazard and
+    period, and heavy to calculate. The first request calculates it and the
+    others wait for that result, so a workshop room clicking together costs one
+    calculation instead of one per person.
+    """
+    plant = concept_identifier(run.crop) if run.crop else ""
+    pathogen = concept_identifier(run.hazard) if run.hazard else ""
+    synced = PathogenQuerySpec.objects.filter(
+        plant__in=identifier_variants(plant), pathogen__in=identifier_variants(pathogen)
+    ).aggregate(at=Max("last_synced_at"))["at"]
+    # The last sync is part of the key, so newly loaded regions show up at once.
+    key = f"map:{kind}:{run.crop_id}:{run.hazard_id}:{int(synced.timestamp()) if synced else 0}"
+    lock = f"{key}:lock"
+    give_up = time.monotonic() + SHARED_MAP_WAIT_SECONDS
+    while (value := cache.get(key)) is None:
+        mine = cache.add(lock, 1, SHARED_MAP_WAIT_SECONDS)
+        if mine or time.monotonic() > give_up:
+            try:
+                value = compute()
+                cache.set(key, value, SHARED_MAP_SECONDS)
+                return value
+            finally:
+                if mine:
+                    cache.delete(lock)
+        time.sleep(0.2)
+    return value
+
+
 class AssessmentRegionalChangeView(_OwnedRunMixin, View):
     """
     Change in the growth-potential index per NUTS2 region between two year
     windows - the spec's delta map. Shares the comparison chart's window rules,
     so both cards always describe the same two climates.
+
+    Like the outlook, only the default windows are frozen with the run: storing
+    every pair a user tries would grow the snapshot without bound.
     """
 
     def get(self, request, *args, **kwargs):
@@ -566,11 +617,13 @@ class AssessmentRegionalChangeView(_OwnedRunMixin, View):
 
         plant = concept_identifier(run.crop) if run.crop else ""
         pathogen = concept_identifier(run.hazard) if run.hazard else ""
-        values = _cached_derived(
-            run,
-            f"regional_change:{baseline[0]}-{baseline[1]}:{future[0]}-{future[1]}",
-            lambda: regional_change(plant, pathogen, baseline, future),
-        )
+        kind = f"regional_change:{baseline[0]}-{baseline[1]}:{future[0]}-{future[1]}"
+
+        def compute():
+            return _shared_map(run, kind, lambda: regional_change(plant, pathogen, baseline, future))
+
+        is_default = (*baseline, *future) == comparison._default_windows(run.start_date.year, run.end_date.year)
+        values = _cached_derived(run, kind, compute) if is_default else compute()
         return JsonResponse({
             "values": values,
             "selected": run.nuts2_code,
@@ -782,7 +835,10 @@ class AssessmentGeographicView(_OwnedRunMixin, View):
 
         def compute():
             plant, pathogen = concept_identifier(run.crop) if run.crop else "", concept_identifier(run.hazard) if run.hazard else ""
-            values = geographic_means(plant, pathogen, run.start_date, run.end_date)
+            values = _shared_map(
+                run, f"geographic:{run.start_date}:{run.end_date}",
+                lambda: geographic_means(plant, pathogen, run.start_date, run.end_date),
+            )
             return {"values": values, "selected": run.nuts2_code, "unit": "growth-potential index (AUC)", "regions": len(values)}
 
         return JsonResponse(_cached_derived(run, "geographic", compute))
