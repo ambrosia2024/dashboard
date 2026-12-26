@@ -137,9 +137,6 @@ INSTALLED_APPS = [
     # Dashboard app
     'lumenix',
 
-    # Django REST Framework
-    'rest_framework',
-
     # Authentication
     'django.contrib.sites',
     'allauth',
