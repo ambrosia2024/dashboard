@@ -15,6 +15,8 @@
     --auth-danger-bg: #fef2f2;
     --auth-danger-border: #fecaca;
     --auth-info-bg: #eaf3fd;
+    --auth-surface: #fff;
+    --auth-surface-off: #f8fafc;
 }
 
 * { box-sizing: border-box; }
@@ -67,7 +69,7 @@ svg { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     padding: 34px;
     border: 1px solid var(--auth-border);
     border-radius: 18px;
-    background: #fff;
+    background: var(--auth-surface);
     box-shadow: 0 16px 52px rgba(17, 43, 57, 0.055);
 }
 
@@ -139,7 +141,7 @@ svg { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     min-width: 0;
     border: 1px solid var(--auth-border-strong);
     border-radius: 8px;
-    background: #fff;
+    background: var(--auth-surface);
     padding: 12px 14px;
     color: var(--auth-ink);
     font-size: 15px;
@@ -275,7 +277,7 @@ svg { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
 .btn-secondary {
     height: 46px;
-    background: #fff;
+    background: var(--auth-surface);
     border: 1px solid #d4dfed;
     color: var(--auth-label);
     font-weight: 500;
@@ -370,7 +372,7 @@ svg { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 .auth-note--warn strong { display: block; margin-bottom: 2px; color: #6b4a00; }
 
 .field input[disabled] {
-    background: #f8fafc;
+    background: var(--auth-surface-off);
     color: var(--auth-faint);
     border-color: var(--auth-border);
     cursor: not-allowed;
