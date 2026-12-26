@@ -27,6 +27,11 @@ def sync_models() -> dict:
         if model_id:
             deduped_by_id[model_id] = raw
 
+    if not deduped_by_id:
+        # Everything missing from the reply is marked deleted below, so an empty
+        # reply would remove the whole catalogue.
+        raise ValueError("SCiO returned no models; nothing was changed.")
+
     created, updated, unchanged = 0, 0, 0
 
     for model_id, raw in deduped_by_id.items():
