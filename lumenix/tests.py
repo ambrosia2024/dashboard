@@ -1931,3 +1931,52 @@ class TemperatureSeamTests(SimpleTestCase):
     def test_short_run_is_refused(self):
         with self.assertRaises(ValueError):
             self.windows(2016, 2024)
+
+
+class DarkModeTests(TestCase):
+    """The light/dark switch is on every page, and the texts about shades follow it."""
+
+    def test_switch_is_on_the_login_page_and_in_the_top_bar(self):
+        from lumenix.models import UserProfile
+
+        user = get_user_model().objects.create_user("dark", password="x", first_name="D", last_name="M")
+        UserProfile.objects.update_or_create(user=user, defaults={"role": "farmer"})
+        login = self.client.get(reverse("account_login")).content.decode()
+        self.client.force_login(user)
+        overview = self.client.get(reverse("overview")).content.decode()
+        for page in (login, overview):
+            self.assertEqual(page.count("data-theme-toggle"), 1)
+            # Before the stylesheets, or a dark page flashes white while it loads.
+            self.assertLess(page.index("js/theme.js"), page.index('rel="stylesheet"'))
+            self.assertIn("css/theme.css", page)
+
+    def test_every_page_with_charts_loads_the_dark_chart_colours(self):
+        from django.conf import settings
+
+        templates = settings.BASE_DIR / "templates"
+        pages = [p for p in templates.rglob("*.html") if "echarts.min.js" in p.read_text()]
+        self.assertTrue(pages)
+        for page in pages:
+            text = page.read_text()
+            self.assertIn("js/chart_theme.js", text, page)
+            self.assertLess(text.index("echarts.min.js"), text.index("js/chart_theme.js"), page)
+
+    def test_advice_about_shades_is_reversed_with_the_colour_scale(self):
+        # "Dark months are the risky months" would tell a dark-mode reader the opposite.
+        import re
+
+        from django.utils.html import conditional_escape
+
+        from lumenix.templatetags.theme_words import shade_words
+        from lumenix.views.assessment import ROLE_HINTS
+
+        def shown(html, hidden):
+            return re.sub(r"<[^>]+>", "", re.sub(rf'<span class="{hidden}">.*?</span>', "", html))
+
+        for hint in [*ROLE_HINTS["seasonal"].values(), *ROLE_HINTS["geo"].values()]:
+            html = shade_words(hint)
+            self.assertEqual(shown(html, "if-dark"), str(conditional_escape(hint)))
+            # Only "darker", standing in for "lighter", may be left.
+            self.assertNotRegex(shown(html, "if-light"), r"(?i)\b(dark|darkens|lighter)\b")
+        self.assertEqual(shown(shade_words("Darker is more, lighter is less."), "if-light"), "Brighter is more, darker is less.")
+        self.assertIn("&lt;b&gt;", shade_words("<b>dark</b>"))

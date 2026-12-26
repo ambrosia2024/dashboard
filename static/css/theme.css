@@ -1,0 +1,172 @@
+/* Light/dark switch: the button, and every dark colour of the site.
+   static/js/theme.js sets data-theme on <html>. Light mode does not use this file, apart from the button. */
+
+.theme-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; padding: 0; margin: 0 12px; align-self: center; flex-shrink: 0;
+    border: 1px solid #dce3ed; border-radius: 10px; background: transparent; color: #64748b; cursor: pointer;
+    transition: color .15s, border-color .15s;
+}
+.theme-toggle:hover { color: #376EB5; border-color: #376EB5; }
+.theme-toggle:focus-visible { outline: 2px solid #376EB5; outline-offset: 2px; }
+.theme-toggle-sun, .if-dark,
+html[data-theme=dark] :is(.theme-toggle-moon, .if-light) { display: none; }
+html[data-theme=dark] :is(.theme-toggle-sun, .if-dark) { display: inline; }
+.auth-page .theme-toggle { position: absolute; top: 20px; right: 20px; margin: 0; }
+@media (max-width: 575px) {  /* phone: make room for the button next to the logo */
+    .theme-toggle { margin: 0 8px; }
+    #page-topbar .navbar-brand-box { padding: 0 1rem; }
+}
+
+html[data-theme=dark] {
+    color-scheme: dark;
+
+    --page: #0e1830;
+    --ws-surface: #16223d;
+    --ws-surface-rgb: 22, 34, 61;
+    --ws-subtle: #1a2745;
+    --ws-chip: #24324f;
+    --ws-line: #28334c;
+    --ws-border: #2c3855;
+    --ws-line-hover: #4a5b82;
+    --ws-input-line: #3a4869;
+    --ws-ink: #f0f3fa;
+    --ws-label: #cfd6e5;
+    --ws-muted: #a9b5ca;
+    --ws-faint: #8a97b0;
+    --ws-blue: #6ea8f0;
+    --ws-blue-dark: #2d5c99;
+    --ws-blue-soft: #17335f;
+    --ws-danger: #f98f8f;
+    --ws-ok: #55d493;
+    --ws-ok-text: #9be8bf;
+    --ws-ok-bg: #12382f;
+    --ws-ok-line: #1f5a47;
+    --ws-warn: #f0b84a;
+    --ws-warn-text: #f3d08a;
+    --ws-warn-bg: #3a2f17;
+    --ws-warn-line: #6b5320;
+    --ws-bad-bg: #3d1f2c;
+    --ws-bad-line: #6e3142;
+
+    --auth-bg: var(--page);
+    --auth-surface: var(--ws-surface);
+    --auth-surface-off: var(--ws-subtle);
+    --auth-ink: var(--ws-ink);
+    --auth-blue: var(--ws-blue);
+    --auth-muted: var(--ws-muted);
+    --auth-faint: var(--ws-faint);
+    --auth-label: var(--ws-label);
+    --auth-border: var(--ws-border);
+    --auth-border-strong: var(--ws-input-line);
+    --auth-divider: var(--ws-line);
+    --auth-danger: var(--ws-danger);
+    --auth-danger-bg: var(--ws-bad-bg);
+    --auth-danger-border: var(--ws-bad-line);
+    --auth-info-bg: var(--ws-blue-soft);
+
+    --ambrosia-blue-soft: var(--ws-blue-soft);
+}
+
+html[data-theme=dark], html[data-theme=dark] body { background-color: var(--page); color: var(--ws-label); }
+html[data-theme=dark] .theme-toggle { color: #f5c451; border-color: var(--ws-border); }
+html[data-theme=dark] .theme-toggle:hover { border-color: #f5c451; }
+html[data-theme=dark] :is(a:not([class]), .ws-see-all) { color: var(--ws-blue); }
+html[data-theme=dark] :is(h1, h2, h3, h4, h5, h6, .card-title) { color: var(--ws-ink); }
+html[data-theme=dark] .text-muted { color: var(--ws-muted) !important; }
+
+/* Shell: top bar, sidebar, footer */
+html[data-theme=dark] :is(#page-topbar, .navbar-brand-box, .vertical-menu) {
+    background: var(--ws-surface); border-color: var(--ws-border); box-shadow: none;
+}
+html[data-theme=dark] #page-topbar { border-bottom: 1px solid var(--ws-border); }
+html[data-theme=dark] .vertical-menu { border-right: 1px solid var(--ws-border); }
+html[data-theme=dark] .header-item { color: var(--ws-label); }
+html[data-theme=dark] #page-header-user-dropdown { background: transparent !important; }
+html[data-theme=dark] :is(.border, .border-start, .border-end, .border-top, .border-bottom) { border-color: var(--ws-border) !important; }
+html[data-theme=dark] .footer { background: transparent; color: var(--ws-muted); border-color: var(--ws-border); }
+/* The logo file has a solid white background: inverted it is black, and "screen" makes black disappear. */
+html[data-theme=dark] .navbar-brand :is(.brand-logo, .brand-logo-sm) { filter: invert(1) hue-rotate(180deg) !important; mix-blend-mode: screen; }
+html[data-theme=dark] #sidebar-menu ul li a,
+html[data-theme=dark] #sidebar-menu ul li ul.sub-menu li a { color: var(--ws-label); }
+html[data-theme=dark] #sidebar-menu ul li a :is(i, svg) { color: var(--ws-muted) !important; }
+html[data-theme=dark] #sidebar-menu :is(li.mm-active > a, a.active, a:hover),
+html[data-theme=dark] #sidebar-menu ul li ul.sub-menu li a.active,
+html[data-theme=dark] #sidebar-menu :is(li.mm-active > a, a.active, a:hover) :is(i, svg) { color: var(--ws-blue) !important; }
+html[data-theme=dark] #sidebar-menu a.active { background: var(--ws-blue-soft); }
+html[data-theme=dark] #sidebar-menu li.menu-future > a,
+html[data-theme=dark] #sidebar-menu li.menu-future > a :is(i, svg) { color: var(--ws-faint) !important; stroke: currentColor !important; }
+
+/* Bootstrap and admin-theme components */
+html[data-theme=dark] :is(.card, .card-header, .modal-content, .offcanvas, .dropdown-menu, .list-group-item, .popover, .chart-pick-card, .alerts-item) {
+    background-color: var(--ws-surface); border-color: var(--ws-border); color: var(--ws-label);
+}
+html[data-theme=dark] :is(.dropdown-item, .popover-body, .popover-header) { color: var(--ws-label); }
+html[data-theme=dark] .popover-header { background: var(--ws-subtle); border-color: var(--ws-border); }
+html[data-theme=dark] :is(.dropdown-item:hover, .dropdown-item:focus, .ctx-location-results .list-group-item:hover) { background-color: var(--ws-subtle); }
+html[data-theme=dark] .dropdown-divider { border-color: var(--ws-border); }
+html[data-theme=dark] :is(input:not([type=checkbox], [type=radio], [type=range]), select, textarea),
+html[data-theme=dark] :is(#dashboard_mode, #ctx-crop, #ctx-hazard, #header_role).form-select,
+html[data-theme=dark] :is(#crop_list, #pathogen_list).form-control {
+    background-color: var(--ws-surface); border-color: var(--ws-input-line); color: var(--ws-ink);
+}
+html[data-theme=dark] code { color: #f2a0c4; }
+html[data-theme=dark] ::placeholder { color: var(--ws-faint); opacity: 1; }
+html[data-theme=dark] :is(.input-group-text, .btn-light) { background-color: var(--ws-chip) !important; border-color: var(--ws-input-line) !important; color: var(--ws-label); }
+html[data-theme=dark] .btn-outline-secondary { border-color: var(--ws-line-hover); color: var(--ws-label); }
+html[data-theme=dark] .table { border-color: var(--ws-border); color: var(--ws-label); }
+html[data-theme=dark] .chart-source-indicator.is-live, html[data-theme=dark] .chart-source-indicator.is-live svg { color: var(--ws-ok) !important; stroke: var(--ws-ok) !important; }
+html[data-theme=dark] .chart-source-indicator.is-sample, html[data-theme=dark] .chart-source-indicator.is-sample svg { color: var(--ws-warn) !important; stroke: var(--ws-warn) !important; }
+html[data-theme=dark] .chart-pick-card:is(:hover, :focus-visible) { color: var(--ws-blue); border-color: var(--ws-blue); }
+html[data-theme=dark] .risk-chart-loading-overlay { background: rgba(var(--ws-surface-rgb), .72); }
+html[data-theme=dark] .risk-chart-skeleton { background-image: linear-gradient(90deg, var(--ws-subtle) 0%, var(--ws-chip) 45%, var(--ws-subtle) 100%); }
+html[data-theme=dark] :is(.chart-data-badge.is-live) { background: var(--ws-ok-bg); color: var(--ws-ok); border-color: var(--ws-ok-line); }
+html[data-theme=dark] :is(.chart-data-badge.is-demo) { background: var(--ws-warn-bg); color: var(--ws-warn); border-color: var(--ws-warn-line); }
+html[data-theme=dark] #riskContextNutsBadge.risk-context-nuts-chip { color: var(--ws-blue); border-color: var(--ws-input-line); }
+html[data-theme=dark] :is(#c1-chat-panel .text-muted, #c1-chat-thread .c1-chat-meta) { color: var(--ws-muted) !important; }
+html[data-theme=dark] #c1-chat-thread .c1-chat-service-message { background: var(--ws-warn-bg); color: var(--ws-warn-text); border-color: var(--ws-warn-line); }
+html[data-theme=dark] .air-datepicker {
+    --adp-background-color: var(--ws-surface); --adp-background-color-hover: var(--ws-chip); --adp-background-color-active: var(--ws-chip);
+    --adp-background-color-in-range: var(--ws-blue-soft); --adp-color: var(--ws-label); --adp-color-secondary: var(--ws-muted);
+    --adp-color-other-month: var(--ws-faint); --adp-color-disabled: var(--ws-faint);
+    --adp-border-color: var(--ws-border); --adp-border-color-inner: var(--ws-border); --adp-nav-arrow-color: var(--ws-muted);
+    --adp-day-name-color: var(--ws-blue); --adp-color-current-date: var(--ws-blue);
+}
+
+/* Workspace pages: the few places where a token alone is not enough */
+html[data-theme=dark] .ws-step-num { background: #15325f; }
+html[data-theme=dark] .ws-badge--derived { color: var(--ws-blue); }
+html[data-theme=dark] :is(.ws-draft, .ws-seam-note, .ws-gm-badge--assumed) { background: var(--ws-warn-bg); color: var(--ws-warn-text); }
+html[data-theme=dark] .ws-future .ws-note { background: #33264a; color: #cdb2ea; }
+html[data-theme=dark] .ws-ambra { background: linear-gradient(180deg, #1b2c50 0%, var(--ws-surface) 60%); border-color: #2f4a78; }
+html[data-theme=dark] .ws-tip { background: var(--ws-subtle); border-color: #2f4a78; }
+html[data-theme=dark] .ws-drawer-thread { background: var(--page); }
+html[data-theme=dark] .ws-ambra-msg code { background: rgba(255, 255, 255, .1); }
+html[data-theme=dark] :is(.ws-drawer-backdrop, .ws-modal__backdrop) { background: rgba(4, 9, 20, .65); }
+html[data-theme=dark] :is(.ws-modal__panel, .ws-drawer, .ws-menu-body, .ws-loc-results) { box-shadow: 0 16px 48px rgba(0, 0, 0, .45); }
+
+/* Outlook cards wear their window's line colour, the same dark steps as in chart_theme.js. */
+html[data-theme=dark] .ws-ol-card--recent { --ol-colour: #41679c !important; }
+html[data-theme=dark] .ws-ol-card--short { --ol-colour: #4a80c8 !important; }
+html[data-theme=dark] .ws-ol-card--medium { --ol-colour: #5b9bea !important; }
+html[data-theme=dark] .ws-ol-card--long { --ol-colour: #b3d2fa !important; }
+
+/* Login pages */
+html[data-theme=dark] .btn-secondary { border-color: var(--ws-input-line); }
+html[data-theme=dark] a.auth-pill:hover { background: var(--ws-line); }
+html[data-theme=dark] .auth-card .btn-primary { background: #376EB5; border-color: #376EB5; }
+html[data-theme=dark] .auth-card .btn-primary:hover { background: var(--ws-blue-dark); }
+html[data-theme=dark] .auth-card .btn-primary[disabled] { background: var(--ws-input-line); border-color: var(--ws-input-line); }
+html[data-theme=dark] .auth-note--warn { background: var(--ws-warn-bg); }
+html[data-theme=dark] .auth-note--warn :is(svg, strong), html[data-theme=dark] .auth-note--warn { color: var(--ws-warn-text); }
+
+/* Maps. A filter turns the street map dark, and a second one the blue scales drawn on it: pale
+   becomes dark and dark becomes pale, while the hue stays. The legend bar gets the same filter as
+   the regions, so it always matches. The V1 risk map keeps its green, amber and red as they are. */
+html[data-theme=dark] .leaflet-tile-pane { filter: invert(.95) hue-rotate(180deg) saturate(.6); opacity: .55; }
+html[data-theme=dark] :is(.ws-chart .leaflet-overlay-pane, .ws-gm-legend-bar) { filter: invert(.82) hue-rotate(180deg) saturate(1.7); }
+html[data-theme=dark] .leaflet-container { background: var(--page); }
+html[data-theme=dark] :is(.leaflet-bar a, .leaflet-tooltip, .leaflet-popup-content-wrapper, .leaflet-popup-tip, .leaflet-control-attribution, .leaflet-container .legend) {
+    background: var(--ws-surface) !important; border-color: var(--ws-border) !important; color: var(--ws-label);
+}
+html[data-theme=dark] .leaflet-tooltip-top::before { border-top-color: var(--ws-surface); }

@@ -1,5 +1,6 @@
 {% extends 'lumenix/base/base.html' %}
 {% load static %}
+{% load theme_words %}
 
 {% block title %}{{ run.run_code }} · {{ run.name }}{% endblock title %}
 
@@ -13,6 +14,7 @@
 {% block content %}
 <script src="{% static 'vendor/leaflet/1.9.4/leaflet.js' %}"></script>
 <script src="{% static 'vendor/echarts/5.5.0/echarts.min.js' %}"></script>
+<script src="{% static 'js/chart_theme.js' %}"></script>
 <div class="ws ws--wide ws--full">
     <div class="ws-crumbs" style="justify-content:space-between;">
         <nav aria-label="Progress" style="display:flex;align-items:center;gap:10px;">
@@ -107,8 +109,8 @@
                     <div class="ws-head-actions"><span class="ws-badge ws-badge--derived" title="Calculated on this page from the model output - averaged, compared between two periods, or summarised by region. Same underlying numbers, nothing newly measured.">Derived</span><button type="button" class="ws-icon-btn" data-expand="chart-delta" data-title="Projected regional change" aria-label="Show the change map full screen" title="Show full screen"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 14h4v-4M2 10v4h4M14 6V2h-4"/></svg></button></div>
                 </div>
                 <div id="tip-delta" class="ws-tip" hidden>
-                    <p>Each region is coloured by how much its growth-potential index <em>changes</em> between the baseline and future windows chosen above — red means the future window is more favourable for {{ run.hazard_label|lower }}, blue means less, and white means no change. The scale is centred on zero, so the colour shows direction as well as size.</p>
-                    <p>Hover a region for its baseline and future values, the change in index, and the temperature change behind it. Grey regions have no data in one of the two windows. Your region, <strong>{{ run.nuts2_name }}</strong>, is outlined.</p>
+                    <p>Each region is coloured by how much its growth-potential index <em>changes</em> between the baseline and future windows chosen above — red means the future window is more favourable for {{ run.hazard_label|lower }}, blue means less, and <span class="if-light">white</span><span class="if-dark">dark grey</span> means no change. The scale is centred on zero, so the colour shows direction as well as size.</p>
+                    <p>Hover a region for its baseline and future values, the change in index, and the temperature change behind it. <span class="if-light">Grey</span><span class="if-dark">Uncoloured</span> regions have no data in one of the two windows. Your region, <strong>{{ run.nuts2_name }}</strong>, is outlined.</p>
                     <p>A percentage change is only shown where the baseline is above 1.0: in regions too cold to grow anything, a tiny absolute change would otherwise read as a huge percentage.</p>
                     <p>The map does not take into account how much of the crop is actually grown in each region.</p>
                 </div>
@@ -151,9 +153,9 @@
                         <div class="ws-head-actions"><span class="ws-badge ws-badge--derived" title="Calculated on this page from the model output - averaged, compared between two periods, or summarised by region. Same underlying numbers, nothing newly measured.">Derived</span><button type="button" class="ws-icon-btn" data-expand="chart-seasonal" data-title="Seasonal heatmap" aria-label="Show Seasonal heatmap full screen" title="Show full screen"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 14h4v-4M2 10v4h4M14 6V2h-4"/></svg></button></div>
                     </div>
                     <div id="tip-seasonal" class="ws-tip" hidden>
-                            <p>Each row is one year, each column one month. The darker the blue, the more that month favoured the pathogen.</p>
+                            <p>Each row is one year, each column one month. {% filter shade_words %}The darker the blue, the more that month favoured the pathogen.{% endfilter %}</p>
                         <p id="tip-seasonal-data">The month-by-month pattern comes from the same daily values as the chart above.</p>
-                        <p class="ws-tip-role"><strong>{% if role_word %}For you as {{ role_article }} {{ role_word }}:{% else %}What it means:{% endif %}</strong> {{ role_hints.seasonal }}</p>
+                        <p class="ws-tip-role"><strong>{% if role_word %}For you as {{ role_article }} {{ role_word }}:{% else %}What it means:{% endif %}</strong> {{ role_hints.seasonal|shade_words }}</p>
                     </div>
                     <div id="chart-seasonal" class="ws-chart ws-chart--sm is-loading"><div class="ws-chart-loading"><span class="ws-spinner"></span>Computing monthly means…</div></div>
                 </section>
@@ -163,9 +165,9 @@
                         <div class="ws-head-actions"><span class="ws-badge ws-badge--derived" title="Calculated on this page from the model output - averaged, compared between two periods, or summarised by region. Same underlying numbers, nothing newly measured.">Derived</span><button type="button" class="ws-icon-btn" data-expand="chart-geo" data-title="Growth potential by region" aria-label="Show growth potential by region full screen" title="Show full screen"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 14h4v-4M2 10v4h4M14 6V2h-4"/></svg></button></div>
                     </div>
                     <div id="tip-geo" class="ws-tip" hidden>
-                            <p>Each region is coloured by how favourable its weather was for this pathogen over your period: darker means more favourable. Grey regions have no data yet. Your region, <strong>{{ run.nuts2_name }}</strong>, is outlined. Hover a region to see its value.</p>
+                            <p>Each region is coloured by how favourable its weather was for this pathogen over your period: {{ "darker"|shade_words }} means more favourable. <span class="if-light">Grey</span><span class="if-dark">Uncoloured</span> regions have no data yet. Your region, <strong>{{ run.nuts2_name }}</strong>, is outlined. Hover a region to see its value.</p>
                         <p id="tip-geo-data">Regional values come from the same daily records for your period.</p>
-                        <p class="ws-tip-role"><strong>{% if role_word %}For you as {{ role_article }} {{ role_word }}:{% else %}What it means:{% endif %}</strong> {{ role_hints.geo }}</p>
+                        <p class="ws-tip-role"><strong>{% if role_word %}For you as {{ role_article }} {{ role_word }}:{% else %}What it means:{% endif %}</strong> {{ role_hints.geo|shade_words }}</p>
                         <p>The map does not take into account how much of the crop is actually grown in each region.</p>
                     </div>
                     <div id="chart-geo" class="ws-chart ws-chart--sm is-loading"><div class="ws-chart-loading"><span class="ws-spinner"></span>Computing regional means…</div></div>
@@ -582,7 +584,7 @@
                 var tipEl = document.getElementById("tip-seasonal-data");
                 if (tipEl && avg.length >= 2) {
                     var hi = avg.slice(0, 3).map(function (x) { return months[x.m - 1]; }).join(", "), lo = avg.slice(-2).map(function (x) { return months[x.m - 1]; }).join(" and ");
-                    tipEl.innerHTML = "Across the " + years.length + " year" + (years.length > 1 ? "s" : "") + " shown, the highest months are <strong>" + hi + "</strong> (about " + avg[0].v.toFixed(2) + " on average) and the lowest are <strong>" + lo + "</strong> (about " + avg[avg.length - 1].v.toFixed(2) + "). A consistent dark band in the same months means the seasonal pattern repeats every year.";
+                    tipEl.innerHTML = "Across the " + years.length + " year" + (years.length > 1 ? "s" : "") + " shown, the highest months are <strong>" + hi + "</strong> (about " + avg[0].v.toFixed(2) + " on average) and the lowest are <strong>" + lo + "</strong> (about " + avg[avg.length - 1].v.toFixed(2) + "). A consistent {{ "dark"|shade_words|escapejs }} band in the same months means the seasonal pattern repeats every year.";
                 }
             })();
             var vals = rows.map(function (r) { return r.value; }).filter(function (v) { return v != null; });
